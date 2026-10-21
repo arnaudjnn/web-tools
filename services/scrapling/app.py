@@ -94,6 +94,49 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("scrapling-svc")
 
 
+def _secrets_from(proxy_url: str) -> list[str]:
+    """The credentials inside PROXY_URL (user:pass@host), to mask in logs."""
+    m = re.match(r"^[a-z]+://([^:@/]+):([^@/]+)@", proxy_url or "")
+    return [m.group(2)] if m else []
+
+
+_LOG_SECRETS = _secrets_from(PROXY_URL)
+_PASSWORD_FIELD = re.compile(r"""(['"]password['"]\s*:\s*['"])[^'"]+(['"])""")
+_URL_CREDENTIALS = re.compile(r"(://[^:/@\s]+:)[^@/\s]+@")
+
+
+def redact(text: str) -> str:
+    """Mask proxy credentials in a log line.
+
+    The scrapling library logs a failing proxy as its whole config dict,
+    password included ("Proxy '{'server': ..., 'password': '...'}' failed"),
+    through its own handler, so a filter on ours would not see it. Masked here
+    for every logger via the record factory below.
+    """
+    for secret in _LOG_SECRETS:
+        text = text.replace(secret, "***")
+    text = _PASSWORD_FIELD.sub(r"\1***\2", text)
+    return _URL_CREDENTIALS.sub(r"\1***@", text)
+
+
+_make_record = logging.getLogRecordFactory()
+
+
+def _redacting_record(*args, **kwargs):
+    record = _make_record(*args, **kwargs)
+    try:
+        message = record.getMessage()
+    except Exception:
+        return record
+    clean = redact(message)
+    if clean != message:
+        record.msg, record.args = clean, ()
+    return record
+
+
+logging.setLogRecordFactory(_redacting_record)
+
+
 class Mode(str, Enum):
     # Direct, no challenge solving, subresources blocked. Fastest; the default.
     FAST = "fast"

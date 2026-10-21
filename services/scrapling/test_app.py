@@ -148,3 +148,15 @@ class ServeDocument(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RedactTest(unittest.TestCase):
+    """Proxy credentials never reach a log line (2026-10-21: the scrapling
+    library logged its failing proxy config, password included)."""
+
+    def test_masks_password_field_and_url_credentials(self):
+        from app import redact
+        line = "Proxy '{'server': 'http://p.example:1000', 'username': 'u1', 'password': 's3cret_country-US'}' failed"
+        self.assertNotIn("s3cret", redact(line))
+        self.assertIn("'password': '***'", redact(line))
+        self.assertEqual(redact("via http://u1:s3cret@p.example:1000/"), "via http://u1:***@p.example:1000/")
