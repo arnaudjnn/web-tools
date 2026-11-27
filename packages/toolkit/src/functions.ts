@@ -505,6 +505,7 @@ async function runFormSubmit(params: Record<string, unknown>): Promise<ToolResul
       pacing: typeof params.pacing === 'string' && ['auto', 'fast', 'lab', 'lab_fast', 'default'].includes(params.pacing) ? (params.pacing as 'auto' | 'fast' | 'lab' | 'lab_fast' | 'default') : undefined,
       captchaRejectionText: typeof params.captcha_rejection_text === 'string' ? params.captcha_rejection_text : undefined,
       captchaLibDirect: typeof params.captcha_lib_direct === 'boolean' ? params.captcha_lib_direct : undefined,
+      prelude: Array.isArray(params.prelude) ? (params.prelude as { url: string; dwell_ms?: number; scroll?: boolean }[]) : undefined,
     });
     // An answered run is never auto-replayable, whatever its outcome: the
     // only sanctioned replay is the 503 below.

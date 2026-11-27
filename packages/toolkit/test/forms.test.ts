@@ -156,6 +156,17 @@ describe('web_form_submit outcomes', () => {
     expect(plain.calls[0]!.body).not.toHaveProperty('captcha_lib_direct');
   });
 
+  it('passes prelude through to the sidecar, and omits it by default', async () => {
+    const prelude = [
+      { url: 'https://www.google.com/', dwell_ms: 12_000 },
+      { url: 'https://atoka.io/it/', dwell_ms: 22_000, scroll: true },
+    ];
+    const { calls } = await submitWith(() => ({ json: { ok: true } }), { ...FORM, prelude });
+    expect(calls[0]!.body).toMatchObject({ prelude });
+    const plain = await submitWith(() => ({ json: { ok: true } }), FORM);
+    expect(plain.calls[0]!.body).not.toHaveProperty('prelude');
+  });
+
   it('a retried run carries attempts[] and the total form_submissions', async () => {
     const answer = {
       contract_version: 2, ok: true, form_submissions: 2, status: 302, url: 'https://www.example.it/done', error: null,

@@ -298,6 +298,19 @@ export const WebFormSubmitInput = z.object({
     .describe(
       "Fetch reCAPTCHA's static library files (www.gstatic.com/recaptcha/releases/...) direct instead of through the exit, falling back to the exit on failure; identity-bearing google.com requests always use the exit. Default: the sidecar's FORM_CAPTCHA_LIB_DIRECT (off)",
     ),
+  prelude: z
+    .array(
+      z.object({
+        url: z.string().url(),
+        dwell_ms: z.number().min(1000).max(120000).optional(),
+        scroll: z.boolean().optional(),
+      }),
+    )
+    .max(5)
+    .optional()
+    .describe(
+      'Session warm-up: pages visited on the form browser context BEFORE its URL (same exit, same cookies — a direct form hit is a reCAPTCHA-v3 tell). Per step: url, dwell_ms (default 10-30 s), scroll. A failed page never fails the run',
+    ),
 });
 
 export const WebFormInspectInput = z.object({

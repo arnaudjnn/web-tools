@@ -203,6 +203,9 @@ export function camoufoxFormSubmit(params: {
   captchaLibDirect?: boolean;
   /** Input cadence: lab | lab_fast | default; omit = the sidecar's FORM_PACING. */
   pacing?: 'auto' | 'fast' | 'lab' | 'lab_fast' | 'default';
+  /** Session warm-up: pages visited on this context before the form URL
+   *  (cookies + scorer history); a failed page never fails the run. */
+  prelude?: { url: string; dwell_ms?: number; scroll?: boolean }[];
 }): Promise<CamoufoxFormSubmit> {
   const timeoutMs = params.timeoutMs ?? 300_000;
   return formsCall<CamoufoxFormSubmit>(
@@ -240,6 +243,7 @@ export function camoufoxFormSubmit(params: {
       ...(params.captchaRejectionText ? { captcha_rejection_text: params.captchaRejectionText } : {}),
       ...(params.captchaLibDirect !== undefined ? { captcha_lib_direct: params.captchaLibDirect } : {}),
       ...(params.pacing ? { pacing: params.pacing } : {}),
+      ...(params.prelude ? { prelude: params.prelude } : {}),
     },
     timeoutMs + 60_000,
   );
