@@ -748,6 +748,43 @@ def echo_egress(page, timeout_ms=EXIT_CHECK_TIMEOUT_MS):
         return None
 
 
+def _run_prelude(page, steps, remaining, live, diagnostics):
+    """Session warm-up before the form URL, on the same context: the prior
+    navigation a real visitor arrives with. Seeds parent-domain cookies
+    (google.com carries reCAPTCHA's) and gives the scorer an interaction
+    history a direct form hit lacks — the gap between a human signup and
+    a farm one. A failed step never fails the run: the form itself is the
+    only mandatory navigation."""
+    done = []
+    for step in steps:
+        url_s = str(step.get("url") or "")[:500]
+        if not url_s.startswith(("http://", "https://")):
+            continue
+        try:
+            with live.at("prelude navigation", NAV_TIMEOUT_MS / 1000 + 5.0):
+                page.goto(url_s, wait_until="domcontentloaded", timeout=remaining(NAV_TIMEOUT_MS))
+            dwell = int(step.get("dwell_ms") or 0)
+            low, high = (dwell, dwell) if dwell >= 1000 else (10_000, 30_000)
+            total = random.randint(int(low * 0.7), int(high * 1.3))
+            if step.get("scroll"):
+                # A lazy scroll, then the dwell finishes parked mid-page.
+                scrolled = 0
+                while scrolled < min(total, 6000):
+                    gap = random.randint(250, 900)
+                    with live.at("prelude scroll"):
+                        page.mouse.wheel(0, random.randint(250, 650))
+                        page.wait_for_timeout(min(gap, remaining()))
+                    scrolled += gap
+            with live.at("prelude dwell", total / 1000 + 8.0):
+                page.wait_for_timeout(min(total, remaining()))
+            done.append(url_s)
+            log.info("form flow: prelude %s (%ss)", url_s, round(total / 1000))
+        except Exception as error:
+            log.warning("form flow: prelude %s skipped (%s)", url_s, type(error).__name__)
+    if done:
+        diagnostics["prelude"] = done
+
+
 def run_form(context, *, url, fields, submit, dismiss=None, success_url=None,
              submission_urls=None, wait_until="domcontentloaded", wait_ms=0,
              settle_ms=20000, timeout_ms=120000, captcha_field=None, inspect_only=False,
@@ -755,7 +792,7 @@ def run_form(context, *, url, fields, submit, dismiss=None, success_url=None,
              gate_text=None, step2=None, step2_submit=None, completion_markers=None,
              stop_after_posts=None, live=None, exit_rotatable=False,
              capture_submission_body=False, captcha_rejection_text=None,
-             expect_ip=None, captcha_lib_direct=None, pacing=None):
+             expect_ip=None, captcha_lib_direct=None, pacing=None, prelude=None):
     posted_at = {"t": None}  # monotonic time of the latest form POST sent
     targets = validate_form(url, submission_urls, success_url, gate_text, completion_markers)
     # What a re-rendered form's error nodes must ALL say for the answer to
@@ -970,6 +1007,7 @@ def run_form(context, *, url, fields, submit, dismiss=None, success_url=None,
             result["status"] = response.status
 
     navs = {"n": 0}  # main-frame navigations committed so far (any page we drive)
+    prelude_done = {"v": False}  # the warm-up runs once, on the first page
 
     def open_page():
         log.info("form flow: new_page")
@@ -1126,6 +1164,12 @@ def run_form(context, *, url, fields, submit, dismiss=None, success_url=None,
             try:
                 if page is None:
                     page = open_page()
+                if prelude and not prelude_done["v"]:
+                    # Same context as the form: its cookies and the scorer's
+                    # history carry over. Not retried with the nav loop — one
+                    # warm-up per run, on whichever page ended up open.
+                    prelude_done["v"] = True
+                    _run_prelude(page, prelude, remaining, live, diagnostics)
                 lib_cuts["n"] = 0
                 navigation = page.goto(url, wait_until=wait_until,
                                        timeout=remaining(NAV_TIMEOUT_MS))

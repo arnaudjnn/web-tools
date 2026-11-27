@@ -20,7 +20,15 @@ second step whose own fields+submit (`step2`, default selector `form
 button`) are filled only when that step renders, or a completion that never
 changes the URL (`completion_markers`: regexes on body text — the site's
 manual-review end state). The POST guard therefore allows up to three
-POSTs, seconds apart; a same-click double-fire or a fourth aborts. Step0
+POSTs, seconds apart; a same-click double-fire or a fourth aborts.
+
+`prelude` (list of `{url, dwell_ms?, scroll?}`, max 5) is session warm-up:
+pages visited on the form's own browser context BEFORE its URL — same exit,
+same context, so cookies and the scorer's history carry over. A direct hit
+on a form URL is a reCAPTCHA-v3 tell; a visitor who read the homepage (or
+Google) for 10–30 s first is not. `scroll: true` lazy-wheels for up to 6 s
+of the dwell. A failed prelude page never fails the run — the form itself
+is the only mandatory navigation; successes land in `diagnostics.prelude`. Step0
 rejections render as errors ON the form and return `wizard_rejected` (a
 real answer: replayable under the caller's own rejection rules); a reset
 after step2 is `wizard_reset` and a deadline mid-wizard is

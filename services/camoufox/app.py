@@ -1065,6 +1065,11 @@ class FormField(BaseModel):
     action: str = Field("type", description="type | check | select")
 
 
+class PreludeStep(BaseModel):
+    url: str = Field(..., max_length=500, description="page visited before the form URL, on the same context")
+    dwell_ms: int = Field(15_000, ge=1000, le=120_000, description="dwell after load, ±30% (10–30 s when left default)")
+    scroll: bool = Field(False, description="lazy-scroll for up to 6 s of the dwell, then finish parked mid-page")
+
 class FormSubmitRequest(BaseModel):
     ready_expression: str | None = Field(None, max_length=2000, description="Main-world boolean expression required before clicking submit")
     require_captcha_token: bool = Field(False, description="Abort the form POST if its CAPTCHA field is empty/unreadable; never retry")
@@ -1097,6 +1102,8 @@ class FormSubmitRequest(BaseModel):
     score_gate_soft: bool = Field(False, description="internal: a retry's gate falls back to an ungated fresh exit instead of 503 no_scoring_exit")
     retry_on_captcha_rejection: int = Field(3, ge=0, le=form_retry.MAX_RETRIES, description="fresh attempts (new context, new exit) after an explicit step-0 CAPTCHA refusal or any provably zero-POST failure (form_retry.py); 0 = single attempt")
     captcha_rejection_text: str | None = Field(None, max_length=300, description="regex every error node of the re-rendered form must match to count as a CAPTCHA refusal; default form_retry.DEFAULT_CAPTCHA_REJECTION")
+    prelude: list[PreludeStep] = Field(default_factory=list, max_length=5,
+        description="session warm-up: pages visited on the form's context before its URL (cookies + interaction history for the scorer); failures never fail the run")
     fingerprint: dict | None = Field(None, description="measured fingerprint knobs for this form browser and its score-gate probes (os, locale, screen, window, fonts, block_webgl, webgl_config, humanize, fingerprint_preset, config, firefox_user_prefs — fingerprint.py); None = unchanged. A named profile uses it on its FIRST draw only")
     pacing: str | None = Field(None, pattern="^(default|auto|fast|lab|lab_fast)$", description="input cadence: auto (default: lab when the page loads a CAPTCHA, fast when none), fast, lab (the lab runner's typing and pauses), lab_fast, default; None = FORM_PACING or auto")
     captcha_lib_direct: bool | None = Field(None, description="fetch reCAPTCHA's static release files (www.gstatic.com/recaptcha/releases/…) direct instead of through the exit, falling back to the exit on failure (captcha_lib.py); None = FORM_CAPTCHA_LIB_DIRECT. Also applies to the score gate's probes")
@@ -1427,6 +1434,7 @@ async def _form_run_unlocked(req, deadline, session, live, rotate, expect_ip):
             completion_markers=req.completion_markers, stop_after_posts=req.stop_after_posts,
             captcha_rejection_text=req.captcha_rejection_text,
             captcha_lib_direct=req.captcha_lib_direct,
+            prelude=[p.model_dump() for p in (getattr(req, "prelude", None) or [])],
             pacing=_pacing(req),
             live=live), url=req.url, deadline=deadline, live=live)
     except FormRetryable as parked:
