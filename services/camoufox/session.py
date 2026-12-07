@@ -28,6 +28,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal, Optional
 
+from pydantic import BaseModel, Field
+
 log = logging.getLogger("camoufox.session")
 
 IDLE_S = int(os.environ.get("SESSION_IDLE_S", "1800"))
@@ -217,43 +219,43 @@ def _do_session(req: dict, camoufox_cls, parse_proxy, proxy_url, new_token, sess
             "results": results, "error": error}
 
 
+class Step(BaseModel):
+    action: Literal["goto", "wait", "wait_url", "wait_selector", "click", "fill", "type",
+                    "press", "eval", "url", "text", "buttons", "screenshot"]
+    url: Optional[str] = None
+    wait_until: Optional[str] = None
+    ms: Optional[int] = Field(None, ge=0, le=120_000)
+    pattern: Optional[str] = None
+    selector: Optional[str] = None
+    state: Optional[str] = None
+    name: Optional[str] = None
+    role: Optional[str] = None
+    placeholder: Optional[str] = None
+    label: Optional[str] = None
+    value: Optional[str] = None
+    delay_ms: Optional[int] = Field(None, ge=0, le=1000)
+    key: Optional[str] = None
+    js: Optional[str] = None
+    arg: Any = None
+    max_chars: Optional[int] = Field(None, ge=1, le=200_000)
+    full_page: Optional[bool] = None
+    timeout_ms: Optional[int] = Field(None, ge=100, le=180_000)
+    optional: bool = False
+
+class SessionRequest(BaseModel):
+    session: str = Field(..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
+    steps: list[Step] = Field(default_factory=list, max_length=50)
+    create: bool = Field(True, description="open the session when it does not exist; false = answer no_session")
+    close: bool = Field(False, description="close the session (steps ignored)")
+    exit_session: Optional[str] = Field(None, description="pin the exit token on creation (same token = same IP)")
+    ignore_https_errors: bool = Field(False, description="on creation: accept a chain the browser cannot build (an origin that omits its intermediate)")
+
+
 def register(app, *, camoufox_cls, parse_proxy, proxy_url, new_token, session_id):
     """Mount POST /session and GET /sessions."""
     import asyncio
 
     from fastapi import HTTPException
-    from pydantic import BaseModel, Field
-
-    class Step(BaseModel):
-        action: Literal["goto", "wait", "wait_url", "wait_selector", "click", "fill", "type",
-                        "press", "eval", "url", "text", "buttons", "screenshot"]
-        url: Optional[str] = None
-        wait_until: Optional[str] = None
-        ms: Optional[int] = Field(None, ge=0, le=120_000)
-        pattern: Optional[str] = None
-        selector: Optional[str] = None
-        state: Optional[str] = None
-        name: Optional[str] = None
-        role: Optional[str] = None
-        placeholder: Optional[str] = None
-        label: Optional[str] = None
-        value: Optional[str] = None
-        delay_ms: Optional[int] = Field(None, ge=0, le=1000)
-        key: Optional[str] = None
-        js: Optional[str] = None
-        arg: Any = None
-        max_chars: Optional[int] = Field(None, ge=1, le=200_000)
-        full_page: Optional[bool] = None
-        timeout_ms: Optional[int] = Field(None, ge=100, le=180_000)
-        optional: bool = False
-
-    class SessionRequest(BaseModel):
-        session: str = Field(..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
-        steps: list[Step] = Field(default_factory=list, max_length=50)
-        create: bool = Field(True, description="open the session when it does not exist; false = answer no_session")
-        close: bool = Field(False, description="close the session (steps ignored)")
-        exit_session: Optional[str] = Field(None, description="pin the exit token on creation (same token = same IP)")
-        ignore_https_errors: bool = Field(False, description="on creation: accept a chain the browser cannot build (an origin that omits its intermediate)")
 
     @app.post("/session")
     async def session(req: SessionRequest):
