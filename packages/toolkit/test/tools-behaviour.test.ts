@@ -182,6 +182,15 @@ describe('captures and camoufox-only tools', () => {
     });
   });
 
+  it('web_session posts /session without the client timeout and returns the session state as data', async () => {
+    const out = { session: 's1', created: true, exit_session: 'abc123', url: 'https://e.it/', results: [{ action: 'url', ok: true, value: 'https://e.it/' }], error: null };
+    const calls = fakeSidecars({ camoufox: () => ({ json: out }) });
+    const r = await functionMap.web_session({ session: 's1', steps: [{ action: 'url' }], ignore_https_errors: true, timeout_ms: 5000 });
+    expect(bodyOf(r)).toEqual(out);
+    expect(r.isError).toBe(false);
+    expect(calls[0]).toEqual({ host: 'camoufox', path: '/session', body: { session: 's1', steps: [{ action: 'url' }], ignore_https_errors: true } });
+  });
+
   it('web_recycle posts /recycle', async () => {
     const calls = fakeSidecars({ camoufox: () => ({ json: { ok: true } }) });
     expect(bodyOf(await functionMap.web_recycle({}))).toEqual({ ok: true });

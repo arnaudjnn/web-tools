@@ -170,6 +170,26 @@ The Italian-residential browser: `/render`, `/eval`, `/screenshot`, `/spa-fetch`
   rather than from caller-side bookkeeping. The live mark is per job
   (`FormLive`), not a module global.
 
+## Named sessions (`web_session`, `services/camoufox/session.py`)
+
+- **The one tool that holds a page between calls under a caller's name**: a
+  context + page on a sticky exit, for a login split by the CALLER's wait (a
+  SPID SMS code), then same-origin fetches via `eval` in the logged-in page.
+  First user: scartoffie's BDP (bdp.giustizia.it) sweep.
+- **Own browser, own thread** (`camoufox-session`): never queues behind
+  renders, never touches `/spa-fetch`'s warmed page. Steps on one replica are
+  serial across its sessions.
+- **Replica affinity**: Tools sends every call for a session name to the same
+  replica (`pickReplicaFor`, a hash over the sorted IPv4s). A replica-set change,
+  a redeploy, `SESSION_IDLE_S` (1800) or the `SESSION_MAX` (4) eviction ends a
+  session; with `create:false` the caller gets `error:"no_session"` and logs in
+  again. `GET /sessions` on the sidecar lists them.
+- A failed step is data (`results[i].ok=false`, `error`), the session is kept;
+  only a dead browser drops every session (502).
+- `ignore_https_errors` (creation only) exists because Firefox does not fetch a
+  missing intermediate: `*.giustizia.it` serves the wrong chain
+  (`SEC_ERROR_UNKNOWN_ISSUER` on `/render`), which Chrome papers over by AIA.
+
 ## Forms on the shared Camoufox (`CAMOUFOX_ROLE`, measured)
 
 - **One Camoufox, on purpose.** A dedicated forms service was tried

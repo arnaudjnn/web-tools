@@ -335,6 +335,26 @@ export function camoufoxSpaFetch(params: {
   );
 }
 
+export type CamoufoxSession = {
+  session: string;
+  created: boolean;
+  closed?: boolean;
+  exit_session?: string;
+  url: string | null;
+  results: Array<{ action: string; ok: boolean; value?: unknown; error?: string }>;
+  error?: string | null;
+};
+
+/**
+ * A named, stateful page (services/camoufox/session.py): one context on a
+ * sticky exit, kept alive between calls. Every call for a session name goes to
+ * the SAME replica (affinity), since the page lives in that replica's memory.
+ */
+export function camoufoxSession(params: Record<string, unknown> & { session: string; timeout_ms?: number }): Promise<CamoufoxSession> {
+  const { timeout_ms, ...body } = params;
+  return camoufox.post<CamoufoxSession>('/session', body, (timeout_ms ?? 180_000) + 30_000, { affinity: params.session });
+}
+
 /** Drop the warmed Akamai session and the render browser (full relaunch). */
 export function camoufoxRecycle(): Promise<{ ok: boolean }> {
   return call<{ ok: boolean }>('/recycle', {}, 120_000);

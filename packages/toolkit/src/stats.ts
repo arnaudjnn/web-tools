@@ -34,6 +34,7 @@ const PROXY_BACKED = new Set<ToolName>([
   'web_form_submit',
   'web_form_inspect',
   'web_spa_fetch',
+  'web_session',
   'web_archive',
   'web_snapshots',
   'web_agent', // upper bound: only stealth=true runs egress on the residential proxy

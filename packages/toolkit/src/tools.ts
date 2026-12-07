@@ -12,6 +12,7 @@ import {
   WebBytesInput,
   WebEvalInput,
   WebSpaFetchInput,
+  WebSessionInput,
   WebRecycleInput,
   WebUsageStatsInput,
   WebFormSubmitInput,
@@ -244,6 +245,22 @@ export const tools: ToolDefinition[] = [
       'warm_path), pinned to a sticky residential exit and kept alive so the sensor stays ' +
       'validated. Returns the upstream status and body; a 403 means the sensor has not cleared.',
     parameters: WebSpaFetchInput,
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: 'web_session',
+    description:
+      'Drive a NAMED browser page that persists between calls, on a sticky Italian residential ' +
+      'exit: run steps (goto, click, fill, wait_url, eval…) and get one result per step. For ' +
+      'logins whose steps are split by your own wait (an SMS code), then same-origin fetches via ' +
+      'eval in the logged-in page. Sessions end on idle (30 min), eviction or redeploy: an ' +
+      '"error":"no_session" (with create:false) means log in again. close:true ends it.',
+    parameters: WebSessionInput,
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,

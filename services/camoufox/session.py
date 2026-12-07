@@ -1,0 +1,279 @@
+"""Named, stateful browser sessions: `/session`.
+
+Every other Camoufox endpoint is one call, one page: `/render` and `/eval` open
+a page and close it, `/form-submit` runs one form, `/spa-fetch` keeps ONE warmed
+page for the whole service (tributario's Akamai flow). None of them can hold a
+login whose steps are separated by the CALLER's own wait — a SPID login is
+"open, click, fill, submit", then ~30 s for an SMS code that only the caller can
+read, then "fill, confirm", then thousands of same-origin fetches in that page.
+
+A session is one browser context + one page on a STICKY residential exit (the
+login, the code and the fetches must come from one IP), kept alive between
+calls under a caller-chosen name. Each call runs a list of steps in order and
+returns one result per step. Sessions live in this replica's memory: Tools pins
+a session name to one replica (hash affinity), and a redeploy, an idle TTL or an
+eviction ends it — the caller sees `no_session` and logs in again.
+
+Isolation: sessions get their OWN Camoufox browser on their OWN thread, so a
+long session neither queues behind renders nor disturbs the warmed spa page.
+"""
+from __future__ import annotations
+
+import base64
+import logging
+import os
+import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Literal, Optional
+
+log = logging.getLogger("camoufox.session")
+
+IDLE_S = int(os.environ.get("SESSION_IDLE_S", "1800"))
+MAX_SESSIONS = int(os.environ.get("SESSION_MAX", "4"))
+_DEAD = re.compile(r"has been closed|Target closed|Browser closed|Connection closed|cannot switch to a different thread", re.I)
+
+_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="camoufox-session")
+_cm = None
+_browser = None
+_sessions: dict[str, dict[str, Any]] = {}
+
+
+def _close_session(name: str) -> None:
+    s = _sessions.pop(name, None)
+    if not s:
+        return
+    try:
+        s["ctx"].close()
+    except Exception:
+        pass
+    log.info("session %s closed", name)
+
+
+def _drop_browser() -> None:
+    global _cm, _browser
+    for n in list(_sessions):
+        _sessions.pop(n, None)
+    cm, _cm, _browser = _cm, None, None
+    if cm is not None:
+        try:
+            cm.__exit__(None, None, None)
+        except Exception:
+            pass
+
+
+def _reap(now: float) -> None:
+    for n, s in list(_sessions.items()):
+        if now - s["last_used"] > IDLE_S:
+            log.info("session %s idle %.0fs — closing", n, now - s["last_used"])
+            _close_session(n)
+
+
+def _ensure_browser(camoufox_cls, parse_proxy, proxy_url, new_token):
+    global _cm, _browser
+    if _browser is not None:
+        return _browser
+    proxy = parse_proxy(proxy_url, new_token())
+    if proxy is None:
+        raise RuntimeError("PROXY_URL must be set as http://user:pass@host:port")
+    cm = camoufox_cls(headless=True, geoip=True, humanize=True, proxy=proxy)
+    _browser = cm.__enter__()
+    _cm = cm
+    log.info("session browser ready")
+    return _browser
+
+
+def _visible_buttons(page) -> list[str]:
+    return page.evaluate("""() => {
+      const out = []
+      document.querySelectorAll("button, input[type=submit], input[type=button], a, [role=button]").forEach((n) => {
+        const t = ((n.textContent || n.value || "").trim()).replace(/\\s+/g, " ").slice(0, 60)
+        if (t && n.offsetParent !== null) out.push(`${n.tagName}:${t}`)
+      })
+      return out.slice(0, 40)
+    }""")
+
+
+def _click(page, step: dict) -> str:
+    timeout = int(step.get("timeout_ms") or 5000)
+    if step.get("selector"):
+        page.locator(step["selector"]).first.click(timeout=timeout)
+        return step["selector"]
+    name = step.get("name")
+    if not name:
+        raise ValueError("click needs selector or name")
+    rx = re.compile(name, re.I)
+    roles = [step["role"]] if step.get("role") else ["button", "link"]
+    for role in roles:
+        loc = page.get_by_role(role, name=rx).first
+        try:
+            if loc.is_visible(timeout=1500):
+                loc.click(timeout=timeout)
+                return f"{role}:{name}"
+        except Exception:
+            continue
+    raise LookupError(f"no visible {'/'.join(roles)} named /{name}/")
+
+
+def _locate_input(page, step: dict):
+    if step.get("selector"):
+        return page.locator(step["selector"]).first
+    if step.get("placeholder"):
+        return page.get_by_placeholder(re.compile(step["placeholder"], re.I)).first
+    if step.get("label"):
+        return page.get_by_label(re.compile(step["label"], re.I)).first
+    raise ValueError("needs selector, placeholder or label")
+
+
+def _run_step(page, step: dict) -> Any:
+    a = step["action"]
+    t = int(step.get("timeout_ms") or 30_000)
+    if a == "goto":
+        r = page.goto(step["url"], wait_until=step.get("wait_until") or "domcontentloaded", timeout=t)
+        return {"status": r.status if r else None, "url": page.url}
+    if a == "wait":
+        page.wait_for_timeout(int(step.get("ms") or 1000))
+        return None
+    if a == "wait_url":
+        rx = re.compile(step["pattern"])
+        page.wait_for_url(lambda u: bool(rx.search(u)), timeout=t)
+        return page.url
+    if a == "wait_selector":
+        page.locator(step["selector"]).first.wait_for(state=step.get("state") or "visible", timeout=t)
+        return True
+    if a == "click":
+        return _click(page, step)
+    if a == "fill":
+        _locate_input(page, step).fill(str(step.get("value") or ""), timeout=t)
+        return True
+    if a == "type":
+        loc = _locate_input(page, step)
+        loc.click(timeout=t)
+        loc.press_sequentially(str(step.get("value") or ""), delay=int(step.get("delay_ms") or 60))
+        return True
+    if a == "press":
+        page.keyboard.press(step["key"])
+        return True
+    if a == "eval":
+        return page.evaluate(step["js"], step.get("arg"))
+    if a == "url":
+        return page.url
+    if a == "text":
+        txt = page.evaluate("() => document.body ? document.body.innerText : ''")
+        return txt[: int(step.get("max_chars") or 4000)]
+    if a == "buttons":
+        return _visible_buttons(page)
+    if a == "screenshot":
+        return base64.b64encode(page.screenshot(full_page=bool(step.get("full_page")))).decode("ascii")
+    raise ValueError(f"unknown action {a!r}")
+
+
+def _do_session(req: dict, camoufox_cls, parse_proxy, proxy_url, new_token, session_id) -> dict:
+    now = time.monotonic()
+    _reap(now)
+    name = req["session"]
+    if req.get("close"):
+        _close_session(name)
+        return {"session": name, "closed": True, "results": [], "url": None, "created": False}
+    s = _sessions.get(name)
+    created = False
+    if s is None:
+        if not req.get("create", True):
+            return {"session": name, "error": "no_session", "results": [], "url": None, "created": False}
+        browser = _ensure_browser(camoufox_cls, parse_proxy, proxy_url, new_token)
+        while len(_sessions) >= MAX_SESSIONS:
+            oldest = min(_sessions, key=lambda n: _sessions[n]["last_used"])
+            log.info("session cap %d reached — evicting %s", MAX_SESSIONS, oldest)
+            _close_session(oldest)
+        exit_token = session_id(req.get("exit_session") or new_token())
+        ctx = browser.new_context(
+            proxy=parse_proxy(proxy_url, exit_token),
+            viewport={"width": 1440, "height": 1000},
+            ignore_https_errors=bool(req.get("ignore_https_errors")),
+        )
+        page = ctx.new_page()
+        s = {"ctx": ctx, "page": page, "exit": exit_token, "created_at": now, "last_used": now}
+        _sessions[name] = s
+        created = True
+        log.info("session %s opened (exit token %s)", name, exit_token)
+    s["last_used"] = now
+    page = s["page"]
+    results: list[dict] = []
+    error = None
+    for i, step in enumerate(req.get("steps") or []):
+        try:
+            results.append({"action": step["action"], "ok": True, "value": _run_step(page, step)})
+        except Exception as e:  # a step failed; the session itself is kept
+            msg = str(e).split("\n")[0][:300]
+            if _DEAD.search(str(e)):
+                raise
+            results.append({"action": step.get("action"), "ok": False, "error": msg})
+            if not step.get("optional"):
+                error = f"step {i} ({step.get('action')}) failed: {msg}"
+                break
+    s["last_used"] = time.monotonic()
+    return {"session": name, "created": created, "exit_session": s["exit"], "url": page.url,
+            "results": results, "error": error}
+
+
+def register(app, *, camoufox_cls, parse_proxy, proxy_url, new_token, session_id):
+    """Mount POST /session and GET /sessions."""
+    import asyncio
+
+    from fastapi import HTTPException
+    from pydantic import BaseModel, Field
+
+    class Step(BaseModel):
+        action: Literal["goto", "wait", "wait_url", "wait_selector", "click", "fill", "type",
+                        "press", "eval", "url", "text", "buttons", "screenshot"]
+        url: Optional[str] = None
+        wait_until: Optional[str] = None
+        ms: Optional[int] = Field(None, ge=0, le=120_000)
+        pattern: Optional[str] = None
+        selector: Optional[str] = None
+        state: Optional[str] = None
+        name: Optional[str] = None
+        role: Optional[str] = None
+        placeholder: Optional[str] = None
+        label: Optional[str] = None
+        value: Optional[str] = None
+        delay_ms: Optional[int] = Field(None, ge=0, le=1000)
+        key: Optional[str] = None
+        js: Optional[str] = None
+        arg: Any = None
+        max_chars: Optional[int] = Field(None, ge=1, le=200_000)
+        full_page: Optional[bool] = None
+        timeout_ms: Optional[int] = Field(None, ge=100, le=180_000)
+        optional: bool = False
+
+    class SessionRequest(BaseModel):
+        session: str = Field(..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
+        steps: list[Step] = Field(default_factory=list, max_length=50)
+        create: bool = Field(True, description="open the session when it does not exist; false = answer no_session")
+        close: bool = Field(False, description="close the session (steps ignored)")
+        exit_session: Optional[str] = Field(None, description="pin the exit token on creation (same token = same IP)")
+        ignore_https_errors: bool = Field(False, description="on creation: accept a chain the browser cannot build (an origin that omits its intermediate)")
+
+    @app.post("/session")
+    async def session(req: SessionRequest):
+        loop = asyncio.get_running_loop()
+        body = req.model_dump()
+        body["steps"] = [{k: v for k, v in st.items() if v is not None} for st in body["steps"]]
+        try:
+            return await loop.run_in_executor(
+                _executor, _do_session, body, camoufox_cls, parse_proxy, proxy_url, new_token, session_id)
+        except Exception as e:
+            if _DEAD.search(str(e)):
+                log.warning("session browser died (%s) — dropping it and every session", str(e)[:120])
+                await loop.run_in_executor(_executor, _drop_browser)
+                raise HTTPException(status_code=502, detail=f"session browser died; sessions lost: {str(e)[:200]}")
+            log.exception("session %s failed", req.session)
+            raise HTTPException(status_code=502, detail=str(e)[:300])
+
+    @app.get("/sessions")
+    async def sessions():
+        now = time.monotonic()
+        return {"max": MAX_SESSIONS, "idle_s": IDLE_S,
+                "sessions": [{"session": n, "age_s": round(now - s["created_at"]), "idle_s": round(now - s["last_used"])}
+                             for n, s in _sessions.items()]}

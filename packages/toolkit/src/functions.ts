@@ -9,6 +9,7 @@ import {
   camoufoxRender,
   camoufoxScreenshot,
   camoufoxSpaFetch,
+  camoufoxSession,
   camoufoxStealth,
 } from './camoufox.js';
 import { Config } from './config.js';
@@ -30,6 +31,7 @@ import type {
   WebSearchInput,
   WebSnapshotsInput,
   WebSpaFetchInput,
+  WebSessionInput,
 } from './schemas.js';
 import { CRAWL_DEADLINE_MS } from './schemas.js';
 import { scraplingEval, scraplingFetch, scraplingPdf, scraplingScreenshot } from './scrapling.js';
@@ -596,6 +598,15 @@ export async function web_spa_fetch(params: z.infer<typeof WebSpaFetchInput>): P
 }
 
 /**
+ * A named page held across calls (a login whose steps are split by the
+ * caller's own wait, then in-page fetches on it). The session's own failure
+ * (`error`, e.g. "no_session") is data in the result, not a tool error.
+ */
+export async function web_session(params: z.infer<typeof WebSessionInput>): Promise<ToolResult> {
+  return json(await camoufoxSession(params as Record<string, unknown> & { session: string }));
+}
+
+/**
  * Drop the warmed session and the render browser, and mint a fresh exit IP.
  * Expensive (~30-60s) and destructive to anyone mid-crawl; for a fresh IP on
  * one request, pass fresh_ip to web_eval instead (~1s).
@@ -667,6 +678,7 @@ const impls: Record<ToolName, (params: any) => Promise<ToolResult>> = {
   web_form_result,
   web_form_inspect,
   web_spa_fetch,
+  web_session,
   web_recycle,
   web_agent,
   web_form_score_probe: stealth('/form-score-probe', true),

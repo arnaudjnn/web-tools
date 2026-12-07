@@ -6,7 +6,7 @@ Fifteen tools your agent calls over [MCP](https://modelcontextprotocol.io/), RES
 
 - **Search**: `web_search` (SearXNG metasearch: Google, Brave, DuckDuckGo and more)
 - **Read**: `web_fetch` returns clean markdown, plus `web_html`, `web_crawl`, `web_screenshot`, `web_pdf`, `web_bytes`, and the Wayback Machine (`web_snapshots`, `web_archive`)
-- **Act**: `web_form_submit` fills and submits a form with a guarded single POST; `web_execute_js`, `web_eval` and `web_spa_fetch` drive pages in a real browser
+- **Act**: `web_form_submit` fills and submits a form with a guarded single POST; `web_execute_js`, `web_eval` and `web_spa_fetch` drive pages in a real browser, and `web_session` holds a named page (a login) across calls
 - **Operate**: `web_recycle` (fresh browser and exit IP), `web_usage_stats` (call counts and proxy cost)
 
 It is an open-source, self-hosted alternative to Firecrawl, Linkup, Tavily, Exa,

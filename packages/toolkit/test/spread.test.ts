@@ -7,7 +7,7 @@ vi.mock('node:dns/promises', () => ({
   resolve6: (...a: unknown[]) => resolve6(...a),
 }));
 
-const { pickReplica, resetSpread } = await import('../src/sidecar.js');
+const { pickReplica, pickReplicaFor, resetSpread } = await import('../src/sidecar.js');
 
 afterEach(() => {
   resetSpread();
@@ -52,5 +52,22 @@ describe('pickReplica', () => {
     a.release();
     await pickReplica('http://camoufox.railway.internal:8000');
     expect(resolve6).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('pickReplicaFor', () => {
+  it('pins a key to one replica, whatever is in flight', async () => {
+    resolve4.mockResolvedValue(['10.0.0.2', '10.0.0.1', '10.0.0.3']);
+    const base = 'http://camoufox.railway.internal:8000';
+    const a = await pickReplicaFor(base, 'bdp:default');
+    await pickReplica(base); // load elsewhere does not move the pin
+    expect(await pickReplicaFor(base, 'bdp:default')).toBe(a);
+    const seen = new Set<string>();
+    for (const k of ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']) seen.add(await pickReplicaFor(base, k));
+    expect(seen.size).toBeGreaterThan(1);
+  });
+
+  it('keeps the base URL for one replica or a non-railway host', async () => {
+    expect(await pickReplicaFor('http://localhost:8002', 'k')).toBe('http://localhost:8002');
   });
 });

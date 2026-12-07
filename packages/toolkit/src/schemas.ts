@@ -369,6 +369,52 @@ export const WebSpaFetchInput = z.object({
   timeout_ms: z.number().min(1000).max(300000).optional().describe('Client timeout (default: 180000)'),
 });
 
+const SessionStep = z.object({
+  action: z
+    .enum(['goto', 'wait', 'wait_url', 'wait_selector', 'click', 'fill', 'type', 'press', 'eval', 'url', 'text', 'buttons', 'screenshot'])
+    .describe(
+      'goto {url, wait_until?} · wait {ms} · wait_url {pattern: regex} · wait_selector {selector, state?} · ' +
+        'click {selector | name: regex, role?: button|link} · fill/type {selector | placeholder | label, value} · ' +
+        'press {key} · eval {js, arg?} (a function source is called with arg; a promise is awaited) · ' +
+        'url · text {max_chars?} · buttons (visible controls) · screenshot {full_page?} (base64 PNG)',
+    ),
+  url: z.string().optional(),
+  wait_until: z.enum(['load', 'domcontentloaded', 'networkidle', 'commit']).optional(),
+  ms: z.number().min(0).max(120000).optional(),
+  pattern: z.string().optional(),
+  selector: z.string().optional(),
+  state: z.enum(['attached', 'detached', 'visible', 'hidden']).optional(),
+  name: z.string().optional(),
+  role: z.string().optional(),
+  placeholder: z.string().optional(),
+  label: z.string().optional(),
+  value: z.string().optional(),
+  delay_ms: z.number().min(0).max(1000).optional(),
+  key: z.string().optional(),
+  js: z.string().optional(),
+  arg: z.unknown().optional(),
+  max_chars: z.number().min(1).max(200000).optional(),
+  full_page: z.boolean().optional(),
+  timeout_ms: z.number().min(100).max(180000).optional(),
+  optional: z.boolean().optional().describe('A failure is recorded and the next step runs (default: stop)'),
+});
+
+export const WebSessionInput = z.object({
+  session: z
+    .string()
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/)
+    .describe('Caller-chosen session name; the same name reaches the same live page'),
+  steps: z.array(SessionStep).max(50).optional().describe('Run in order; one result per step'),
+  create: z.boolean().optional().describe('Open the session if missing (default: true); false answers error "no_session"'),
+  close: z.boolean().optional().describe('Close the session (steps ignored)'),
+  exit_session: z.string().optional().describe('On creation: pin the exit token (same token = same IP)'),
+  ignore_https_errors: z
+    .boolean()
+    .optional()
+    .describe('On creation: accept a certificate chain the browser cannot build (an origin missing its intermediate)'),
+  timeout_ms: z.number().min(1000).max(540000).optional().describe('Client timeout (default: 180000)'),
+});
+
 export const WebAgentInput = z.object({
   task: z.string().min(1).max(4000).describe('What to do, in plain language'),
   start_url: z.string().url().optional().describe('Page opened before the first step'),

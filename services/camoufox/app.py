@@ -95,6 +95,7 @@ import launch_health
 import profile_store
 import proxy_session
 import score_probe
+import session as session_mod
 import target_verdicts
 
 
@@ -1586,6 +1587,11 @@ form_inspect.register(app, worker=_form_worker, form_browser=_form_browser,
 score_probe.register(app, worker=_form_worker, browser_factory=_form_browser,
                      run_isolated=run_isolated_form, resolve_session=_resolve_form_session,
                      camoufox=_CAMOUFOX_VERSION)
+
+# Named stateful sessions (session.py): a login held across calls on a sticky
+# exit, in their own browser and thread so they never touch the warmed page.
+session_mod.register(app, camoufox_cls=Camoufox, parse_proxy=parse_proxy, proxy_url=PROXY_URL,
+                     new_token=proxy_session.new_token, session_id=proxy_session.session_id)
 
 
 class BytesRequest(BaseModel):

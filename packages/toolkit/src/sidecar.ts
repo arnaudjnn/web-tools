@@ -107,6 +107,21 @@ export async function pickReplica(base: string): Promise<{ url: string; release:
   };
 }
 
+/** The replica a KEY is pinned to: stateful calls (web_session) must reach the
+ *  replica holding their state. A stable hash over the sorted replica IPs, so
+ *  the pin holds while the replica set does; when it changes, the session is
+ *  simply not found there and the caller starts a new one. */
+export async function pickReplicaFor(base: string, key: string): Promise<string> {
+  const parsed = new URL(base);
+  const ips = parsed.hostname.endsWith('.railway.internal') ? await replicaIps(parsed.hostname) : [];
+  if (ips.length < 2) return base;
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619) >>> 0;
+  const ip = ips[h % ips.length]!;
+  parsed.hostname = ip.includes(':') ? `[${ip}]` : ip;
+  return parsed.toString();
+}
+
 /** Tests only. */
 export function resetSpread(): void {
   spreadCache.clear();
@@ -116,7 +131,7 @@ export function resetSpread(): void {
 export type SidecarClient = {
   readonly name: string;
   /** POST JSON; `clientTimeoutMs` is the socket deadline, not the sidecar's own. */
-  post<T>(path: string, body: unknown, clientTimeoutMs: number): Promise<T>;
+  post<T>(path: string, body: unknown, clientTimeoutMs: number, opts?: { affinity?: string }): Promise<T>;
   /** False while the breaker is open. */
   available(): boolean;
   /** Close the breaker (tests). */
@@ -142,14 +157,16 @@ export function createSidecar(opts: {
     reset: () => {
       openUntil = 0;
     },
-    async post<T>(path: string, body: unknown, clientTimeoutMs: number): Promise<T> {
+    async post<T>(path: string, body: unknown, clientTimeoutMs: number, callOpts?: { affinity?: string }): Promise<T> {
       const base = opts.url();
       if (!base) throw opts.error(`${name.toUpperCase()}_URL is not configured`);
       if (!available()) {
         throw opts.error(`${name} ${path} skipped: breaker open (unreachable within the last ${BREAKER_COOLDOWN_MS / 1000}s)`);
       }
 
-      const target = opts.spread ? await pickReplica(base) : { url: base, release: () => {} };
+      const target = callOpts?.affinity
+        ? { url: await pickReplicaFor(base, callOpts.affinity), release: () => {} }
+        : opts.spread ? await pickReplica(base) : { url: base, release: () => {} };
       let response: Response;
       try {
         response = await fetch(new URL(path, target.url), {

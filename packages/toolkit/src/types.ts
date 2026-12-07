@@ -19,6 +19,7 @@ export const TOOL_NAMES = [
   'web_form_inspect',
   'web_eval',
   'web_spa_fetch',
+  'web_session',
   'web_recycle',
   'web_usage_stats',
   'web_agent',
