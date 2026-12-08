@@ -189,6 +189,21 @@ The Italian-residential browser: `/render`, `/eval`, `/screenshot`, `/spa-fetch`
 - `ignore_https_errors` (creation only) exists because Firefox does not fetch a
   missing intermediate: `*.giustizia.it` serves the wrong chain
   (`SEC_ERROR_UNKNOWN_ISSUER` on `/render`), which Chrome papers over by AIA.
+- **`proxy: "nordvpn-it"`** (creation only; default `evomi`): the session exits
+  through NordVPN's Italian HTTPS proxy (`<it…>.nordvpn.com:89`, a datacenter
+  range) instead of Evomi. It exists because Evomi out of credit answers every
+  CONNECT with 402. Measured 2026-12-08: BDP serves its real page through it to a
+  Chrome-like client, while ufficiocamerale's Cloudflare does not (curl
+  fingerprint, so inconclusive). Firefox cannot speak to an authenticated proxy
+  over TLS, and NordVPN's certificate does not name its host. So
+  `nord_relay.py` runs one local plain-HTTP relay per NordVPN host
+  (127.0.0.1, adds `Proxy-Authorization`, skips that certificate's name check;
+  the target's own TLS stays end to end).
+  - The host is sticky per exit token.
+  - The sessions' browser launches through the first session's own proxy, so
+    the launch's geoip lookup no longer needs Evomi.
+  - Needs `NORD_SOCKS_USER` / `NORD_SOCKS_PASS` (NordVPN service credentials) on
+    Camoufox; `GET /sessions` shows `nordvpn: true` when they are set.
 
 ## Forms on the shared Camoufox (`CAMOUFOX_ROLE`, measured)
 

@@ -30,6 +30,8 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
+import nord_relay
+
 log = logging.getLogger("camoufox.session")
 
 IDLE_S = int(os.environ.get("SESSION_IDLE_S", "1800"))
@@ -72,11 +74,14 @@ def _reap(now: float) -> None:
             _close_session(n)
 
 
-def _ensure_browser(camoufox_cls, parse_proxy, proxy_url, new_token):
+def _ensure_browser(camoufox_cls, proxy):
+    """The sessions' browser, launched through the FIRST session's own proxy: the
+    launch's geoip lookup goes through it, so a launch no longer depends on Evomi
+    when the session asked for NordVPN (Evomi out of credit answers 402 there).
+    Every context then sets its own proxy."""
     global _cm, _browser
     if _browser is not None:
         return _browser
-    proxy = parse_proxy(proxy_url, new_token())
     if proxy is None:
         raise RuntimeError("PROXY_URL must be set as http://user:pass@host:port")
     cm = camoufox_cls(headless=True, geoip=True, humanize=True, proxy=proxy)
@@ -183,22 +188,29 @@ def _do_session(req: dict, camoufox_cls, parse_proxy, proxy_url, new_token, sess
     if s is None:
         if not req.get("create", True):
             return {"session": name, "error": "no_session", "results": [], "url": None, "created": False}
-        browser = _ensure_browser(camoufox_cls, parse_proxy, proxy_url, new_token)
+        exit_token = session_id(req.get("exit_session") or new_token())
+        via = req.get("proxy") or "evomi"
+        if via == "nordvpn-it":
+            # NordVPN's Italian HTTPS proxy through a local relay (nord_relay.py); the
+            # host is sticky per exit token, so the session keeps one IP.
+            ctx_proxy = {"server": nord_relay.relay_url(nord_relay.pick_host(exit_token))}
+        else:
+            ctx_proxy = parse_proxy(proxy_url, exit_token)
+        browser = _ensure_browser(camoufox_cls, ctx_proxy)
         while len(_sessions) >= MAX_SESSIONS:
             oldest = min(_sessions, key=lambda n: _sessions[n]["last_used"])
             log.info("session cap %d reached — evicting %s", MAX_SESSIONS, oldest)
             _close_session(oldest)
-        exit_token = session_id(req.get("exit_session") or new_token())
         ctx = browser.new_context(
-            proxy=parse_proxy(proxy_url, exit_token),
+            proxy=ctx_proxy,
             viewport={"width": 1440, "height": 1000},
             ignore_https_errors=bool(req.get("ignore_https_errors")),
         )
         page = ctx.new_page()
-        s = {"ctx": ctx, "page": page, "exit": exit_token, "created_at": now, "last_used": now}
+        s = {"ctx": ctx, "page": page, "exit": exit_token, "via": via, "created_at": now, "last_used": now}
         _sessions[name] = s
         created = True
-        log.info("session %s opened (exit token %s)", name, exit_token)
+        log.info("session %s opened via %s (exit token %s)", name, via, exit_token)
     s["last_used"] = now
     page = s["page"]
     results: list[dict] = []
@@ -215,7 +227,7 @@ def _do_session(req: dict, camoufox_cls, parse_proxy, proxy_url, new_token, sess
                 error = f"step {i} ({step.get('action')}) failed: {msg}"
                 break
     s["last_used"] = time.monotonic()
-    return {"session": name, "created": created, "exit_session": s["exit"], "url": page.url,
+    return {"session": name, "created": created, "exit_session": s["exit"], "proxy": s.get("via", "evomi"), "url": page.url,
             "results": results, "error": error}
 
 
@@ -249,6 +261,7 @@ class SessionRequest(BaseModel):
     close: bool = Field(False, description="close the session (steps ignored)")
     exit_session: Optional[str] = Field(None, description="pin the exit token on creation (same token = same IP)")
     ignore_https_errors: bool = Field(False, description="on creation: accept a chain the browser cannot build (an origin that omits its intermediate)")
+    proxy: Literal["evomi", "nordvpn-it"] = Field("evomi", description="on creation: the exit — Evomi IT residential (default), or NordVPN's Italian HTTPS proxy (a datacenter IP; for targets that key on country and user agent, and while Evomi has no credit)")
 
 
 def register(app, *, camoufox_cls, parse_proxy, proxy_url, new_token, session_id):
@@ -276,6 +289,6 @@ def register(app, *, camoufox_cls, parse_proxy, proxy_url, new_token, session_id
     @app.get("/sessions")
     async def sessions():
         now = time.monotonic()
-        return {"max": MAX_SESSIONS, "idle_s": IDLE_S,
-                "sessions": [{"session": n, "age_s": round(now - s["created_at"]), "idle_s": round(now - s["last_used"])}
+        return {"max": MAX_SESSIONS, "idle_s": IDLE_S, "nordvpn": nord_relay.configured(),
+                "sessions": [{"session": n, "via": s.get("via", "evomi"), "age_s": round(now - s["created_at"]), "idle_s": round(now - s["last_used"])}
                              for n, s in _sessions.items()]}

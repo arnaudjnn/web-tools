@@ -412,6 +412,10 @@ export const WebSessionInput = z.object({
     .boolean()
     .optional()
     .describe('On creation: accept a certificate chain the browser cannot build (an origin missing its intermediate)'),
+  proxy: z
+    .enum(['evomi', 'nordvpn-it'])
+    .optional()
+    .describe("On creation: the exit — Evomi IT residential (default) or NordVPN's Italian HTTPS proxy (datacenter IP; for targets keyed on country and user agent, and while Evomi has no credit)"),
   timeout_ms: z.number().min(1000).max(540000).optional().describe('Client timeout (default: 180000)'),
 });
 
