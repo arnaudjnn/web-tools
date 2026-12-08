@@ -169,7 +169,7 @@ def _run_isolated(browser_factory, deadline, live, runner, params):
                 log.info("form phase: browser entered")
                 break
             except Exception as error:
-                launch_health.note(False)
+                launch_health.note(False, error)
                 live.note(launch_errors=[*live.extra.get("launch_errors", []),
                                          type(error).__name__])
                 log.warning("form browser launch failed attempt %d (%s: %s); %s",

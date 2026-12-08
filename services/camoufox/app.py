@@ -391,8 +391,8 @@ def _ensure_page(base_url, warm_path, sensor_wait_ms, mature_probe, mature_max_t
     cm = Camoufox(headless=True, geoip=True, humanize=True, proxy=proxy)
     try:
         browser = cm.__enter__()
-    except Exception:
-        launch_health.note(False)
+    except Exception as e:
+        launch_health.note(False, e)
         raise
     launch_health.note(True)
     page = browser.new_page()
@@ -497,10 +497,10 @@ def _ensure_render_browser():
     try:
         cm = Camoufox(headless=True, geoip=True, humanize=True, proxy=proxy)
         browser = cm.__enter__()
-    except Exception:
+    except Exception as e:
         # Record it for /healthz before re-raising: the caller gets its 502 either
         # way, but a replica that cannot launch must stop being told it is fine.
-        launch_health.note(False)
+        launch_health.note(False, e)
         globals()["_render_broken"] = True
         raise
     launch_health.note(True)

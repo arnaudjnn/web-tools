@@ -108,5 +108,18 @@ class LaunchStreakTests(unittest.TestCase):
         exit_.assert_not_called()
 
 
+    def test_a_proxy_vendors_refusal_never_sheds(self):
+        os.environ["LAUNCH_FAIL_STREAK"] = "2"
+        os.environ["LAUNCH_FAIL_SHED_S"] = "60"
+        refused = RuntimeError("Failed to get IP address: ... ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 402 Payment Required'))")
+        for _ in range(5):
+            launch_health.note(False, refused)
+        self.assertIsNone(launch_health._timer)
+        self.assertEqual(launch_health._streak, 0)
+        launch_health.note(False, RuntimeError("TargetClosed"))
+        launch_health.note(False, RuntimeError("TargetClosed"))
+        self.assertIsNotNone(launch_health._timer)
+
+
 if __name__ == "__main__":
     unittest.main()

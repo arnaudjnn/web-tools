@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 
 log = logging.getLogger("camoufox.launch")
@@ -48,9 +49,27 @@ def _shed_delay_s() -> float:
         return 10.0
 
 
-def note(ok: bool) -> None:
-    """Record the outcome of ONE browser launch attempt, from any path."""
+# A launch refused by the PROXY VENDOR, not by the host. Measured 2026-12-08:
+# Evomi out of credit answers every CONNECT with 402, so the launch's geoip
+# lookup (camoufox public_ip through the proxy) failed on every replica, the
+# streak shed each one every few seconds — and every restart killed the named
+# sessions that were exiting through NordVPN and working. A restart moves the
+# process to another host; it cannot refill an account. Such a failure is
+# neutral: it neither counts toward the shed nor proves the host healthy.
+_VENDOR_REFUSAL = re.compile(r"402 Payment Required|407 Proxy Authentication|Unable to connect to proxy|ProxyError", re.I)
+
+
+def is_vendor_refusal(error: BaseException | None) -> bool:
+    return error is not None and bool(_VENDOR_REFUSAL.search(f"{type(error).__name__}: {error}"))
+
+
+def note(ok: bool, error: BaseException | None = None) -> None:
+    """Record the outcome of ONE browser launch attempt, from any path. Pass the
+    error of a failed launch: a proxy vendor's refusal is not the host's fault."""
     global _streak, _timer
+    if not ok and is_vendor_refusal(error):
+        log.info("browser launch refused by the proxy vendor — not counted toward the shed")
+        return
     with _lock:
         if ok:
             _streak = 0
