@@ -181,7 +181,7 @@ The Italian-residential browser: `/render`, `/eval`, `/screenshot`, `/spa-fetch`
   serial across its sessions.
 - **Replica affinity**: Tools sends every call for a session name to the same
   replica (`pickReplicaFor`, a hash over the sorted IPv4s). A replica-set change,
-  a redeploy, `SESSION_IDLE_S` (1800) or the `SESSION_MAX` (4) eviction ends a
+  a redeploy, `SESSION_IDLE_S` (code default 1800; 21600 on Railway since 2026-12-08 so the BDP login outlives a decisions-loop cycle) or the `SESSION_MAX` (4) eviction ends a
   session; with `create:false` the caller gets `error:"no_session"` and logs in
   again. `GET /sessions` on the sidecar lists them.
 - A failed step is data (`results[i].ok=false`, `error`), the session is kept;
