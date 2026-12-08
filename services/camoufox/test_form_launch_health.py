@@ -116,6 +116,8 @@ class LaunchStreakTests(unittest.TestCase):
             launch_health.note(False, refused)
         self.assertIsNone(launch_health._timer)
         self.assertEqual(launch_health._streak, 0)
+        launch_health.note(False, ValueError("No headers based on this input can be generated. Please relax"))
+        self.assertIsNone(launch_health._timer)
         launch_health.note(False, RuntimeError("TargetClosed"))
         launch_health.note(False, RuntimeError("TargetClosed"))
         self.assertIsNotNone(launch_health._timer)

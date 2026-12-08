@@ -56,7 +56,14 @@ def _shed_delay_s() -> float:
 # sessions that were exiting through NordVPN and working. A restart moves the
 # process to another host; it cannot refill an account. Such a failure is
 # neutral: it neither counts toward the shed nor proves the host healthy.
-_VENDOR_REFUSAL = re.compile(r"402 Payment Required|407 Proxy Authentication|Unable to connect to proxy|ProxyError", re.I)
+#
+# Same for browserforge's "No headers based on this input can be generated": the
+# fingerprint constraints a launch asked for cannot be met. It is deterministic
+# (it interleaved with the 402s in the form warm-up, same day), so a restart
+# reproduces it — and it alone kept the shed firing after the 402s were excluded.
+_VENDOR_REFUSAL = re.compile(
+    r"402 Payment Required|407 Proxy Authentication|Unable to connect to proxy|ProxyError"
+    r"|No headers based on this input can be generated", re.I)
 
 
 def is_vendor_refusal(error: BaseException | None) -> bool:
