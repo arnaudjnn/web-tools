@@ -283,6 +283,10 @@ def _do_session(req: dict, camoufox_cls, parse_proxy, proxy_url, new_token, sess
     if s is None:
         if not req.get("create", True):
             return {"session": name, "error": "no_session", "results": [], "url": None, "created": False}
+        if req.get("record") and not _ffmpeg_present():
+            # Fail fast: without Playwright's ffmpeg, recording hangs the driver.
+            return {"session": name, "error": "recording_unavailable: Playwright ffmpeg is not installed",
+                    "results": [], "url": None, "created": False}
         exit_token = session_id(req.get("exit_session") or new_token())
         via = req.get("proxy") or "evomi"
         if via == "nordvpn-it":
@@ -296,10 +300,6 @@ def _do_session(req: dict, camoufox_cls, parse_proxy, proxy_url, new_token, sess
             oldest = min(_sessions, key=lambda n: _sessions[n]["last_used"])
             log.info("session cap %d reached — evicting %s", MAX_SESSIONS, oldest)
             _close_session(oldest)
-        if req.get("record") and not _ffmpeg_present():
-            # Fail fast: without Playwright's ffmpeg, recording hangs the driver.
-            return {"session": name, "error": "recording_unavailable: Playwright ffmpeg is not installed",
-                    "results": [], "url": None, "created": False}
         video_dir = tempfile.mkdtemp(prefix=f"session-{name}-") if req.get("record") else None
         ctx = browser.new_context(
             proxy=ctx_proxy,
