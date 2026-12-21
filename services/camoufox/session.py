@@ -23,6 +23,8 @@ import base64
 import logging
 import os
 import re
+import shutil
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -36,6 +38,10 @@ log = logging.getLogger("camoufox.session")
 
 IDLE_S = int(os.environ.get("SESSION_IDLE_S", "1800"))
 MAX_SESSIONS = int(os.environ.get("SESSION_MAX", "4"))
+# A recorded session hands its webm back on close, base64 in the JSON: past this
+# size it answers video_error instead (a long session at 1152x800 is ~1 MB/min).
+VIDEO_MAX_BYTES = int(os.environ.get("SESSION_VIDEO_MAX_BYTES", str(40 * 1024 * 1024)))
+VIDEO_SIZE = {"width": 1152, "height": 800}
 _DEAD = re.compile(r"has been closed|Target closed|Browser closed|Connection closed|cannot switch to a different thread", re.I)
 
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="camoufox-session")
@@ -44,21 +50,49 @@ _browser = None
 _sessions: dict[str, dict[str, Any]] = {}
 
 
-def _close_session(name: str) -> None:
+def _close_session(name: str, want_video: bool = False) -> Optional[dict]:
+    """Close one session. A recorded session's video is only written once its
+    context closes, so it is read here: returned when asked for, then deleted."""
     s = _sessions.pop(name, None)
     if not s:
-        return
+        return None
+    video = None
     try:
         s["ctx"].close()
     except Exception:
         pass
+    vdir = s.get("video_dir")
+    if vdir:
+        if want_video:
+            video = _read_video(s["page"], vdir)
+        shutil.rmtree(vdir, ignore_errors=True)
     log.info("session %s closed", name)
+    return video
+
+
+def _read_video(page, vdir: str) -> dict:
+    try:
+        path = page.video.path() if page.video else None
+    except Exception:
+        path = None
+    if not path or not os.path.exists(path):
+        found = [os.path.join(vdir, f) for f in os.listdir(vdir) if f.endswith(".webm")] if os.path.isdir(vdir) else []
+        path = found[0] if found else None
+    if not path:
+        return {"error": "no video was written"}
+    size = os.path.getsize(path)
+    if size > VIDEO_MAX_BYTES:
+        return {"error": f"video is {size} bytes, over SESSION_VIDEO_MAX_BYTES ({VIDEO_MAX_BYTES})", "bytes": size}
+    with open(path, "rb") as f:
+        return {"mime": "video/webm", "bytes": size, "base64": base64.b64encode(f.read()).decode("ascii")}
 
 
 def _drop_browser() -> None:
     global _cm, _browser
     for n in list(_sessions):
-        _sessions.pop(n, None)
+        dead = _sessions.pop(n, None)
+        if dead and dead.get("video_dir"):
+            shutil.rmtree(dead["video_dir"], ignore_errors=True)
     cm, _cm, _browser = _cm, None, None
     if cm is not None:
         try:
@@ -133,14 +167,66 @@ def _locate_input(page, step: dict):
     raise ValueError("needs selector, placeholder or label")
 
 
+_PAGE_ONLY = {"goto", "wait", "wait_url", "press", "screenshot", "frames"}
+
+
+def _list_frames(page) -> list[dict]:
+    """Every child frame with what identifies it: its URL, name, and the iframe
+    element's id/title (chat widgets are usually found by one of these)."""
+    out = []
+    for fr in page.frames:
+        if fr == page.main_frame:
+            continue
+        info = {"url": fr.url, "name": fr.name}
+        try:
+            el = fr.frame_element()
+            info.update(el.evaluate("e => ({id: e.id || null, title: e.title || null, visible: !!(e.offsetWidth || e.offsetHeight)})"))
+        except Exception:
+            pass
+        out.append(info)
+    return out[:60]
+
+
+def _target(page, step: dict, timeout_ms: int):
+    """The page, or the frame a step names. `frame` is a regex on a frame's URL or
+    name; `frame_selector` is CSS for the iframe element. Both resolve to a
+    Playwright Frame, which works the same for cross-origin iframes (a chat
+    widget served from its vendor's domain) and exposes the locator, role and
+    evaluate methods the step helpers use. Waits for the frame to appear."""
+    fsel, frx = step.get("frame_selector"), step.get("frame")
+    if not fsel and not frx:
+        return page
+    if step["action"] in _PAGE_ONLY:
+        raise ValueError(f"{step['action']} runs on the page, not in a frame")
+    if fsel:
+        handle = page.locator(fsel).first.element_handle(timeout=timeout_ms)
+        fr = handle.content_frame() if handle else None
+        if fr is None:
+            raise LookupError(f"{fsel} is not an iframe")
+        return fr
+    rx = re.compile(frx, re.I)
+    deadline = time.monotonic() + timeout_ms / 1000
+    while True:
+        for fr in page.frames:
+            if fr != page.main_frame and (rx.search(fr.url or "") or rx.search(fr.name or "")):
+                return fr
+        if time.monotonic() >= deadline:
+            raise LookupError(f"no frame matching /{frx}/")
+        page.wait_for_timeout(250)
+
+
 def _run_step(page, step: dict) -> Any:
     a = step["action"]
     t = int(step.get("timeout_ms") or 30_000)
+    if a == "frames":
+        return _list_frames(page)
+    root = page
+    page = _target(page, step, t)
     if a == "goto":
         r = page.goto(step["url"], wait_until=step.get("wait_until") or "domcontentloaded", timeout=t)
         return {"status": r.status if r else None, "url": page.url}
     if a == "wait":
-        page.wait_for_timeout(int(step.get("ms") or 1000))
+        root.wait_for_timeout(int(step.get("ms") or 1000))
         return None
     if a == "wait_url":
         rx = re.compile(step["pattern"])
@@ -160,7 +246,7 @@ def _run_step(page, step: dict) -> Any:
         loc.press_sequentially(str(step.get("value") or ""), delay=int(step.get("delay_ms") or 60))
         return True
     if a == "press":
-        page.keyboard.press(step["key"])
+        root.keyboard.press(step["key"])
         return True
     if a == "eval":
         return page.evaluate(step["js"], step.get("arg"))
@@ -172,7 +258,7 @@ def _run_step(page, step: dict) -> Any:
     if a == "buttons":
         return _visible_buttons(page)
     if a == "screenshot":
-        return base64.b64encode(page.screenshot(full_page=bool(step.get("full_page")))).decode("ascii")
+        return base64.b64encode(root.screenshot(full_page=bool(step.get("full_page")))).decode("ascii")
     raise ValueError(f"unknown action {a!r}")
 
 
@@ -181,8 +267,11 @@ def _do_session(req: dict, camoufox_cls, parse_proxy, proxy_url, new_token, sess
     _reap(now)
     name = req["session"]
     if req.get("close"):
-        _close_session(name)
-        return {"session": name, "closed": True, "results": [], "url": None, "created": False}
+        video = _close_session(name, want_video=bool(req.get("return_video")))
+        out = {"session": name, "closed": True, "results": [], "url": None, "created": False}
+        if video is not None:
+            out["video"] = video
+        return out
     s = _sessions.get(name)
     created = False
     if s is None:
@@ -201,13 +290,16 @@ def _do_session(req: dict, camoufox_cls, parse_proxy, proxy_url, new_token, sess
             oldest = min(_sessions, key=lambda n: _sessions[n]["last_used"])
             log.info("session cap %d reached — evicting %s", MAX_SESSIONS, oldest)
             _close_session(oldest)
+        video_dir = tempfile.mkdtemp(prefix=f"session-{name}-") if req.get("record") else None
         ctx = browser.new_context(
             proxy=ctx_proxy,
             viewport={"width": 1440, "height": 1000},
             ignore_https_errors=bool(req.get("ignore_https_errors")),
+            **({"record_video_dir": video_dir, "record_video_size": VIDEO_SIZE} if video_dir else {}),
         )
         page = ctx.new_page()
-        s = {"ctx": ctx, "page": page, "exit": exit_token, "via": via, "created_at": now, "last_used": now}
+        s = {"ctx": ctx, "page": page, "exit": exit_token, "via": via, "created_at": now, "last_used": now,
+             "video_dir": video_dir}
         _sessions[name] = s
         created = True
         log.info("session %s opened via %s (exit token %s)", name, via, exit_token)
@@ -227,13 +319,16 @@ def _do_session(req: dict, camoufox_cls, parse_proxy, proxy_url, new_token, sess
                 error = f"step {i} ({step.get('action')}) failed: {msg}"
                 break
     s["last_used"] = time.monotonic()
-    return {"session": name, "created": created, "exit_session": s["exit"], "proxy": s.get("via", "evomi"), "url": page.url,
+    return {"session": name, "created": created, "exit_session": s["exit"], "proxy": s.get("via", "evomi"),
+            "recording": bool(s.get("video_dir")), "url": page.url,
             "results": results, "error": error}
 
 
 class Step(BaseModel):
     action: Literal["goto", "wait", "wait_url", "wait_selector", "click", "fill", "type",
-                    "press", "eval", "url", "text", "buttons", "screenshot"]
+                    "press", "eval", "url", "text", "buttons", "screenshot", "frames"]
+    frame: Optional[str] = Field(None, description="run the step inside the first frame whose URL or name matches this regex (cross-origin iframes included)")
+    frame_selector: Optional[str] = Field(None, description="run the step inside the iframe this CSS selector names")
     url: Optional[str] = None
     wait_until: Optional[str] = None
     ms: Optional[int] = Field(None, ge=0, le=120_000)
@@ -259,6 +354,8 @@ class SessionRequest(BaseModel):
     steps: list[Step] = Field(default_factory=list, max_length=50)
     create: bool = Field(True, description="open the session when it does not exist; false = answer no_session")
     close: bool = Field(False, description="close the session (steps ignored)")
+    return_video: bool = Field(False, description="with close: return the recorded webm as base64 (record must have been set on creation)")
+    record: bool = Field(False, description="on creation: record the session's page as a webm video")
     exit_session: Optional[str] = Field(None, description="pin the exit token on creation (same token = same IP)")
     ignore_https_errors: bool = Field(False, description="on creation: accept a chain the browser cannot build (an origin that omits its intermediate)")
     proxy: Literal["evomi", "nordvpn-it"] = Field("evomi", description="on creation: the exit — Evomi IT residential (default), or NordVPN's Italian HTTPS proxy (a datacenter IP; for targets that key on country and user agent, and while Evomi has no credit)")

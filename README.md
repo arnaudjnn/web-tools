@@ -417,6 +417,42 @@ on a keepalive so the cookie stays validated. Treat the session as shared:
 `web_recycle`, or anything that tears the browser down, costs whoever is mid-crawl
 their maturation.
 
+### `web_session`
+
+Holds a named page across calls: a login split by the caller's own wait, or a
+support chat where each message is sent, then read back later. Each call runs a
+list of `steps` and returns one result per step; a failed step is data
+(`ok: false`) and the session is kept.
+
+| Parameter          | Type               | Description                                                       |
+| ------------------ | ------------------ | ----------------------------------------------------------------- |
+| `session`          | string (required)  | Caller-chosen name; the same name reaches the same live page      |
+| `steps`            | array (optional)   | `goto`, `wait`, `wait_url`, `wait_selector`, `click`, `fill`, `type`, `press`, `eval`, `url`, `text`, `buttons`, `screenshot`, `frames` |
+| `create` / `close` | boolean (optional) | Open when missing (default) / close it                            |
+| `record`           | boolean (optional) | On creation: record the page as a webm (1152x800)                 |
+| `return_video`     | boolean (optional) | With `close`: return the recording as `video {mime, bytes, base64}` |
+| `exit_session`, `proxy` | optional      | On creation: pin the exit IP / pick the exit (Evomi or NordVPN IT) |
+
+**Iframes.** Any step except `goto`, `wait`, `wait_url`, `press` and `screenshot`
+can take `frame` (a regex on the frame's URL or name) or `frame_selector` (CSS for
+the iframe element) to run inside that frame. This includes cross-origin frames
+such as a chat widget served from its vendor's domain. `frames` lists the page's
+child frames with their URL, name and iframe `id`/`title`, to find the right one.
+
+```json
+{"session": "audit-42", "record": true, "steps": [
+  {"action": "goto", "url": "https://shop.example/"},
+  {"action": "frames"},
+  {"action": "type", "frame": "gorgias\\.chat", "placeholder": "message", "value": "How long is shipping?"},
+  {"action": "press", "key": "Enter"},
+  {"action": "text", "frame": "gorgias\\.chat"}
+]}
+```
+
+A recording ends with `{"session": "audit-42", "close": true, "return_video": true}`.
+Past `SESSION_VIDEO_MAX_BYTES` (40 MB, roughly 40 minutes) the close answers
+`video.error` instead of the file.
+
 ### `web_recycle`
 
 Drop the warmed session and the render browser, and take a fresh exit IP. No

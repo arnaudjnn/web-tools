@@ -44,3 +44,65 @@ def test_nord_host_is_sticky_per_exit_token():
     import nord_relay
     nord_relay._hosts = (__import__("time").monotonic(), ["it1.nordvpn.com", "it2.nordvpn.com", "it3.nordvpn.com"])
     assert nord_relay.pick_host("abc") == nord_relay.pick_host("abc")
+
+
+class _Frame:
+    def __init__(self, url, name=""):
+        self.url, self.name = url, name
+
+
+class _Page:
+    def __init__(self, frames):
+        self.main_frame = _Frame("https://shop.test/")
+        self.frames = [self.main_frame, *frames]
+        self.waited = 0
+
+    def wait_for_timeout(self, ms):
+        self.waited += ms
+
+
+def test_frame_regex_finds_a_cross_origin_frame_by_url_or_name():
+    chat = _Frame("https://config.gorgias.chat/widget", "")
+    named = _Frame("about:blank", "intercom-messenger-frame")
+    page = _Page([chat, named])
+    assert session._target(page, {"action": "text", "frame": r"gorgias\.chat"}, 1000) is chat
+    assert session._target(page, {"action": "text", "frame": "^intercom-messenger"}, 1000) is named
+    assert session._target(page, {"action": "text"}, 1000) is page
+
+
+def test_frame_regex_never_matches_the_main_frame_and_times_out():
+    page = _Page([])
+    try:
+        session._target(page, {"action": "text", "frame": "shop"}, 600)
+        raise AssertionError("expected LookupError")
+    except LookupError as e:
+        assert "no frame matching" in str(e)
+    assert page.waited >= 500
+
+
+def test_page_only_actions_refuse_a_frame():
+    for action in ("goto", "press", "screenshot", "wait"):
+        try:
+            session._target(_Page([]), {"action": action, "frame": "x"}, 100)
+            raise AssertionError(action)
+        except ValueError as e:
+            assert "runs on the page" in str(e)
+
+
+def test_frame_fields_and_recording_flags_are_accepted():
+    c = _client()
+    r = c.post("/session", json={"session": "a", "close": True, "return_video": True})
+    assert r.status_code == 200 and "video" not in r.json()  # nothing to return for a missing session
+    assert c.post("/session", json={"session": "b", "create": False, "record": True,
+                                    "steps": [{"action": "frames"}, {"action": "text", "frame": "chat"}]}).status_code == 200
+
+
+def test_video_over_the_cap_is_refused_not_returned(tmp_path, monkeypatch):
+    (tmp_path / "v.webm").write_bytes(b"x" * 64)
+    page = type("P", (), {"video": None})()
+    monkeypatch.setattr(session, "VIDEO_MAX_BYTES", 10)
+    big = session._read_video(page, str(tmp_path))
+    assert "base64" not in big and big["bytes"] == 64
+    monkeypatch.setattr(session, "VIDEO_MAX_BYTES", 100)
+    ok = session._read_video(page, str(tmp_path))
+    assert ok["mime"] == "video/webm" and ok["bytes"] == 64

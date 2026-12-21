@@ -186,6 +186,14 @@ The Italian-residential browser: `/render`, `/eval`, `/screenshot`, `/spa-fetch`
   again. `GET /sessions` on the sidecar lists them.
 - A failed step is data (`results[i].ok=false`, `error`), the session is kept;
   only a dead browser drops every session (502).
+- **Frames and recording** (2026-12-21, for Siena's CX audit agent): a step's
+  `frame` (regex on frame URL/name) or `frame_selector` resolves to a Playwright
+  `Frame`, so the same helpers drive cross-origin chat widgets; `press` and
+  `screenshot` stay on the page (keyboard focus follows the frame anyway).
+  `record` sets `record_video_dir` on the context; the webm only exists once the
+  context closes, so `close` + `return_video` reads it, returns base64 under
+  `SESSION_VIDEO_MAX_BYTES` and always deletes the temp dir (eviction and a dead
+  browser delete it too).
 - `ignore_https_errors` (creation only) exists because Firefox does not fetch a
   missing intermediate: `*.giustizia.it` serves the wrong chain
   (`SEC_ERROR_UNKNOWN_ISSUER` on `/render`), which Chrome papers over by AIA.

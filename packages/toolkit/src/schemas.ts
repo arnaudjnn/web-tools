@@ -371,13 +371,19 @@ export const WebSpaFetchInput = z.object({
 
 const SessionStep = z.object({
   action: z
-    .enum(['goto', 'wait', 'wait_url', 'wait_selector', 'click', 'fill', 'type', 'press', 'eval', 'url', 'text', 'buttons', 'screenshot'])
+    .enum(['goto', 'wait', 'wait_url', 'wait_selector', 'click', 'fill', 'type', 'press', 'eval', 'url', 'text', 'buttons', 'screenshot', 'frames'])
     .describe(
       'goto {url, wait_until?} · wait {ms} · wait_url {pattern: regex} · wait_selector {selector, state?} · ' +
         'click {selector | name: regex, role?: button|link} · fill/type {selector | placeholder | label, value} · ' +
         'press {key} · eval {js, arg?} (a function source is called with arg; a promise is awaited) · ' +
-        'url · text {max_chars?} · buttons (visible controls) · screenshot {full_page?} (base64 PNG)',
+        'url · text {max_chars?} · buttons (visible controls) · screenshot {full_page?} (base64 PNG) · ' +
+        'frames (child frames: url, name, iframe id/title). Add frame or frame_selector to run a step inside an iframe',
     ),
+  frame: z
+    .string()
+    .optional()
+    .describe("Run the step inside the first frame whose URL or name matches this regex (cross-origin iframes such as chat widgets included); waits for it to appear. Not for goto, wait, wait_url, press, screenshot"),
+  frame_selector: z.string().optional().describe('Run the step inside the iframe this CSS selector names'),
   url: z.string().optional(),
   wait_until: z.enum(['load', 'domcontentloaded', 'networkidle', 'commit']).optional(),
   ms: z.number().min(0).max(120000).optional(),
@@ -407,6 +413,11 @@ export const WebSessionInput = z.object({
   steps: z.array(SessionStep).max(50).optional().describe('Run in order; one result per step'),
   create: z.boolean().optional().describe('Open the session if missing (default: true); false answers error "no_session"'),
   close: z.boolean().optional().describe('Close the session (steps ignored)'),
+  record: z.boolean().optional().describe('On creation: record the page as a webm video (1152x800)'),
+  return_video: z
+    .boolean()
+    .optional()
+    .describe('With close: return the recording as video {mime, bytes, base64}, or video.error past SESSION_VIDEO_MAX_BYTES (40 MB)'),
   exit_session: z.string().optional().describe('On creation: pin the exit token (same token = same IP)'),
   ignore_https_errors: z
     .boolean()
