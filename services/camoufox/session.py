@@ -20,6 +20,7 @@ long session neither queues behind renders nor disturbs the warmed spa page.
 from __future__ import annotations
 
 import base64
+import glob
 import logging
 import os
 import re
@@ -68,6 +69,11 @@ def _close_session(name: str, want_video: bool = False) -> Optional[dict]:
         shutil.rmtree(vdir, ignore_errors=True)
     log.info("session %s closed", name)
     return video
+
+
+def _ffmpeg_present() -> bool:
+    root = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or os.path.expanduser("~/.cache/ms-playwright")
+    return bool(glob.glob(os.path.join(root, "ffmpeg-*", "ffmpeg-*")))
 
 
 def _read_video(page, vdir: str) -> dict:
@@ -290,6 +296,10 @@ def _do_session(req: dict, camoufox_cls, parse_proxy, proxy_url, new_token, sess
             oldest = min(_sessions, key=lambda n: _sessions[n]["last_used"])
             log.info("session cap %d reached — evicting %s", MAX_SESSIONS, oldest)
             _close_session(oldest)
+        if req.get("record") and not _ffmpeg_present():
+            # Fail fast: without Playwright's ffmpeg, recording hangs the driver.
+            return {"session": name, "error": "recording_unavailable: Playwright ffmpeg is not installed",
+                    "results": [], "url": None, "created": False}
         video_dir = tempfile.mkdtemp(prefix=f"session-{name}-") if req.get("record") else None
         ctx = browser.new_context(
             proxy=ctx_proxy,

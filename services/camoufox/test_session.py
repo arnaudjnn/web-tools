@@ -106,3 +106,9 @@ def test_video_over_the_cap_is_refused_not_returned(tmp_path, monkeypatch):
     monkeypatch.setattr(session, "VIDEO_MAX_BYTES", 100)
     ok = session._read_video(page, str(tmp_path))
     assert ok["mime"] == "video/webm" and ok["bytes"] == 64
+
+
+def test_record_without_ffmpeg_fails_fast_instead_of_hanging(monkeypatch):
+    monkeypatch.setattr(session, "_ffmpeg_present", lambda: False)
+    r = session._do_session({"session": "rec", "record": True}, None, lambda u, t: None, "", lambda: "t", lambda t: t)
+    assert r["error"].startswith("recording_unavailable") and "rec" not in session._sessions
