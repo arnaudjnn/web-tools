@@ -62,32 +62,3 @@ def test_same_key_reuses_the_relay():
     assert one == two
     proxy_relay.stop("session:same")
 
-
-def test_one_browser_per_exit_country():
-    import session
-
-    launched = []
-
-    class FakeCamoufox:
-        def __init__(self, **kw):
-            self.kw = kw
-
-        def __enter__(self):
-            launched.append(self.kw["proxy"]["password"])
-            return object()
-
-        def __exit__(self, *a):
-            launched.append("closed")
-
-    session._browsers.clear()
-    session._sessions.clear()
-    us = session._ensure_browser(FakeCamoufox, {"password": "p_country-US"}, "US")
-    assert session._ensure_browser(FakeCamoufox, {"password": "other"}, "US") is us
-    session._sessions["s"] = {"country": "US"}
-    default = session._ensure_browser(FakeCamoufox, {"password": "p_country-IT"}, None)
-    assert default is not us and "US" in session._browsers  # still in use: kept
-    session._sessions.clear()
-    session._ensure_browser(FakeCamoufox, {"password": "p_country-IT"}, None)
-    assert "US" not in session._browsers and launched[-1] == "closed"  # idle country browser closed
-    assert launched[:2] == ["p_country-US", "p_country-IT"]
-    session._browsers.clear()

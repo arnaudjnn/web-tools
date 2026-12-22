@@ -9,7 +9,7 @@ import session
 
 def _client():
     app = FastAPI()
-    session.register(app, camoufox_cls=None, parse_proxy=None, proxy_url="",
+    session.register(app, parse_proxy=None, proxy_url="",
                      new_token=lambda: "tok123", session_id=lambda t: t)
     return TestClient(app)
 
@@ -110,7 +110,7 @@ def test_video_over_the_cap_is_refused_not_returned(tmp_path, monkeypatch):
 
 def test_record_without_ffmpeg_fails_fast_instead_of_hanging(monkeypatch):
     monkeypatch.setattr(session, "_ffmpeg_present", lambda: False)
-    r = session._do_session({"session": "rec", "record": True}, None, lambda u, t: None, "", lambda: "t", lambda t: t)
+    r = session._do_session({"session": "rec", "record": True}, lambda u, t: None, "", lambda: "t", lambda t: t)
     assert r["error"].startswith("recording_unavailable") and "rec" not in session._sessions
 
 

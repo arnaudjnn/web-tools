@@ -1590,7 +1590,7 @@ score_probe.register(app, worker=_form_worker, browser_factory=_form_browser,
 
 # Named stateful sessions (session.py): a login held across calls on a sticky
 # exit, in their own browser and thread so they never touch the warmed page.
-session_mod.register(app, camoufox_cls=Camoufox, parse_proxy=parse_proxy, proxy_url=PROXY_URL,
+session_mod.register(app, parse_proxy=parse_proxy, proxy_url=PROXY_URL,
                      new_token=proxy_session.new_token, session_id=proxy_session.session_id)
 
 

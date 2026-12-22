@@ -52,7 +52,10 @@ _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="camoufox-sessi
 # (even through a local relay) still left from the browser's Italian launch
 # proxy. So a country gets a browser launched on that country, which also makes
 # its geoip fingerprint (timezone, locale) match the exit.
-_browsers: dict = {}  # country -> (cm, browser)
+# They all run on ONE Playwright: a second one cannot start on the same thread,
+# nor can any after one was stopped there ("Sync API inside the asyncio loop").
+_playwright = None
+_browsers: dict = {}  # country -> browser
 _sessions: dict[str, dict[str, Any]] = {}
 
 
@@ -105,13 +108,28 @@ def _drop_browser() -> None:
             shutil.rmtree(dead["video_dir"], ignore_errors=True)
     for country in list(_browsers):
         _drop_country_browser(country)
+    global _playwright
+    pw, _playwright = _playwright, None
+    if pw is not None:
+        try:
+            pw.stop()
+        except Exception:
+            pass
+
+
+def _reset_executor() -> None:
+    """A fresh thread for the next Playwright: one was stopped on the old thread."""
+    global _executor
+    old = _executor
+    _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="camoufox-session")
+    old.shutdown(wait=False)
 
 
 def _drop_country_browser(country) -> None:
-    entry = _browsers.pop(country, None)
-    if entry is not None:
+    browser = _browsers.pop(country, None)
+    if browser is not None:
         try:
-            entry[0].__exit__(None, None, None)
+            browser.close()
         except Exception:
             pass
 
@@ -123,7 +141,17 @@ def _reap(now: float) -> None:
             _close_session(n)
 
 
-def _ensure_browser(camoufox_cls, proxy, country=None):
+def _start_playwright():
+    from playwright.sync_api import sync_playwright
+    return sync_playwright().start()
+
+
+def _launch(playwright, proxy):
+    from camoufox.sync_api import NewBrowser
+    return NewBrowser(playwright, headless=True, geoip=True, humanize=True, proxy=proxy)
+
+
+def _ensure_browser(proxy, country=None):
     """The browser for `country` (None: the pool default), launched through the
     FIRST such session's own proxy: the launch's geoip lookup goes through it, so
     a launch no longer depends on Evomi when the session asked for NordVPN (Evomi
@@ -134,12 +162,14 @@ def _ensure_browser(camoufox_cls, proxy, country=None):
             log.info("no %s session left: closing that browser", other)
             _drop_country_browser(other)
     if country in _browsers:
-        return _browsers[country][1]
+        return _browsers[country]
     if proxy is None:
         raise RuntimeError("PROXY_URL must be set as http://user:pass@host:port")
-    cm = camoufox_cls(headless=True, geoip=True, humanize=True, proxy=proxy)
-    browser = cm.__enter__()
-    _browsers[country] = (cm, browser)
+    global _playwright
+    if _playwright is None:
+        _playwright = _start_playwright()
+    browser = _launch(_playwright, proxy)
+    _browsers[country] = browser
     log.info("session browser ready (%s)", country or "default exit")
     return browser
 
@@ -281,7 +311,7 @@ def _run_step(page, step: dict) -> Any:
     raise ValueError(f"unknown action {a!r}")
 
 
-def _do_session(req: dict, camoufox_cls, parse_proxy, proxy_url, new_token, session_id) -> dict:
+def _do_session(req: dict, parse_proxy, proxy_url, new_token, session_id) -> dict:
     now = time.monotonic()
     _reap(now)
     name = req["session"]
@@ -320,7 +350,7 @@ def _do_session(req: dict, camoufox_cls, parse_proxy, proxy_url, new_token, sess
             launch_proxy = parse_proxy(proxy_url, exit_token)
             launch_proxy = exits.with_country(launch_proxy, country)
             ctx_proxy = launch_proxy
-        browser = _ensure_browser(camoufox_cls, launch_proxy, country)
+        browser = _ensure_browser(launch_proxy, country)
         while len(_sessions) >= MAX_SESSIONS:
             oldest = min(_sessions, key=lambda n: _sessions[n]["last_used"])
             log.info("session cap %d reached — evicting %s", MAX_SESSIONS, oldest)
@@ -399,7 +429,7 @@ class SessionRequest(BaseModel):
     proxy: Literal["evomi", "nordvpn-it"] = Field("evomi", description="on creation: the exit — Evomi IT residential (default), or NordVPN's Italian HTTPS proxy (a datacenter IP; for targets that key on country and user agent, and while Evomi has no credit)")
 
 
-def register(app, *, camoufox_cls, parse_proxy, proxy_url, new_token, session_id):
+def register(app, *, parse_proxy, proxy_url, new_token, session_id):
     """Mount POST /session and GET /sessions."""
     import asyncio
 
@@ -412,11 +442,12 @@ def register(app, *, camoufox_cls, parse_proxy, proxy_url, new_token, session_id
         body["steps"] = [{k: v for k, v in st.items() if v is not None} for st in body["steps"]]
         try:
             return await loop.run_in_executor(
-                _executor, _do_session, body, camoufox_cls, parse_proxy, proxy_url, new_token, session_id)
+                _executor, _do_session, body, parse_proxy, proxy_url, new_token, session_id)
         except Exception as e:
             if _DEAD.search(str(e)):
                 log.warning("session browser died (%s) — dropping it and every session", str(e)[:120])
                 await loop.run_in_executor(_executor, _drop_browser)
+                _reset_executor()
                 raise HTTPException(status_code=502, detail=f"session browser died; sessions lost: {str(e)[:200]}")
             log.exception("session %s failed", req.session)
             raise HTTPException(status_code=502, detail=str(e)[:300])
