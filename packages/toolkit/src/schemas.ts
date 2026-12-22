@@ -423,6 +423,13 @@ export const WebSessionInput = z.object({
     .boolean()
     .optional()
     .describe('On creation: accept a certificate chain the browser cannot build (an origin missing its intermediate)'),
+  country: z
+    .string()
+    .regex(/^[A-Za-z]{2}$/)
+    .optional()
+    .describe(
+      'On creation: exit country, ISO 3166-1 alpha-2 (e.g. US). The residential exit moves there and the page gets that country\'s locale, timezone and Accept-Language. Default: the pool country (IT). Evomi exit only',
+    ),
   proxy: z
     .enum(['evomi', 'nordvpn-it'])
     .optional()

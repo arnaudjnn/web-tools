@@ -112,3 +112,10 @@ def test_record_without_ffmpeg_fails_fast_instead_of_hanging(monkeypatch):
     monkeypatch.setattr(session, "_ffmpeg_present", lambda: False)
     r = session._do_session({"session": "rec", "record": True}, None, lambda u, t: None, "", lambda: "t", lambda t: t)
     assert r["error"].startswith("recording_unavailable") and "rec" not in session._sessions
+
+
+def test_country_is_validated_and_needs_the_evomi_exit():
+    c = _client()
+    assert c.post("/session", json={"session": "a", "country": "USA"}).status_code == 422
+    r = c.post("/session", json={"session": "a", "country": "US", "proxy": "nordvpn-it"}).json()
+    assert r["error"].startswith("bad_country")

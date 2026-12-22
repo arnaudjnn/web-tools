@@ -33,6 +33,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
+import exits
 import nord_relay
 
 log = logging.getLogger("camoufox.session")
@@ -289,13 +290,24 @@ def _do_session(req: dict, camoufox_cls, parse_proxy, proxy_url, new_token, sess
                     "results": [], "url": None, "created": False}
         exit_token = session_id(req.get("exit_session") or new_token())
         via = req.get("proxy") or "evomi"
+        try:
+            country = exits.normalize(req.get("country"))
+        except ValueError as e:
+            return {"session": name, "error": f"bad_country: {e}", "results": [], "url": None, "created": False}
+        if country and via != "evomi":
+            return {"session": name, "error": f"bad_country: {via} has a fixed exit country; use proxy evomi",
+                    "results": [], "url": None, "created": False}
         if via == "nordvpn-it":
             # NordVPN's Italian HTTPS proxy through a local relay (nord_relay.py); the
             # host is sticky per exit token, so the session keeps one IP.
             ctx_proxy = {"server": nord_relay.relay_url(nord_relay.pick_host(exit_token))}
+            launch_proxy = ctx_proxy
         else:
-            ctx_proxy = parse_proxy(proxy_url, exit_token)
-        browser = _ensure_browser(camoufox_cls, ctx_proxy)
+            # The browser launches on the pool's default country whatever the
+            # first session asked for: its geoip fingerprint is shared by all.
+            launch_proxy = parse_proxy(proxy_url, exit_token)
+            ctx_proxy = exits.with_country(launch_proxy, country)
+        browser = _ensure_browser(camoufox_cls, launch_proxy)
         while len(_sessions) >= MAX_SESSIONS:
             oldest = min(_sessions, key=lambda n: _sessions[n]["last_used"])
             log.info("session cap %d reached — evicting %s", MAX_SESSIONS, oldest)
@@ -305,14 +317,15 @@ def _do_session(req: dict, camoufox_cls, parse_proxy, proxy_url, new_token, sess
             proxy=ctx_proxy,
             viewport={"width": 1440, "height": 1000},
             ignore_https_errors=bool(req.get("ignore_https_errors")),
+            **exits.context_options(country),
             **({"record_video_dir": video_dir, "record_video_size": VIDEO_SIZE} if video_dir else {}),
         )
         page = ctx.new_page()
-        s = {"ctx": ctx, "page": page, "exit": exit_token, "via": via, "created_at": now, "last_used": now,
+        s = {"ctx": ctx, "page": page, "exit": exit_token, "via": via, "country": country, "created_at": now, "last_used": now,
              "video_dir": video_dir}
         _sessions[name] = s
         created = True
-        log.info("session %s opened via %s (exit token %s)", name, via, exit_token)
+        log.info("session %s opened via %s%s (exit token %s)", name, via, f" in {country}" if country else "", exit_token)
     s["last_used"] = now
     page = s["page"]
     results: list[dict] = []
@@ -330,6 +343,7 @@ def _do_session(req: dict, camoufox_cls, parse_proxy, proxy_url, new_token, sess
                 break
     s["last_used"] = time.monotonic()
     return {"session": name, "created": created, "exit_session": s["exit"], "proxy": s.get("via", "evomi"),
+            "country": s.get("country"),
             "recording": bool(s.get("video_dir")), "url": page.url,
             "results": results, "error": error}
 
@@ -368,6 +382,7 @@ class SessionRequest(BaseModel):
     record: bool = Field(False, description="on creation: record the session's page as a webm video")
     exit_session: Optional[str] = Field(None, description="pin the exit token on creation (same token = same IP)")
     ignore_https_errors: bool = Field(False, description="on creation: accept a chain the browser cannot build (an origin that omits its intermediate)")
+    country: Optional[str] = Field(None, pattern=r"^[A-Za-z]{2}$", description="on creation: exit country (ISO 3166-1 alpha-2, e.g. US) for the Evomi exit; the context's locale, timezone and Accept-Language follow. Default: the pool's country (IT)")
     proxy: Literal["evomi", "nordvpn-it"] = Field("evomi", description="on creation: the exit — Evomi IT residential (default), or NordVPN's Italian HTTPS proxy (a datacenter IP; for targets that key on country and user agent, and while Evomi has no credit)")
 
 

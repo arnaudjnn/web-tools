@@ -197,6 +197,12 @@ The Italian-residential browser: `/render`, `/eval`, `/screenshot`, `/spa-fetch`
 - `ignore_https_errors` (creation only) exists because Firefox does not fetch a
   missing intermediate: `*.giustizia.it` serves the wrong chain
   (`SEC_ERROR_UNKNOWN_ISSUER` on `/render`), which Chrome papers over by AIA.
+- **`country: "US"`** (creation only; ISO alpha-2): moves that session's Evomi
+  exit to another country (`_country-XX` in the proxy password, exits.py) and
+  gives its context the matching locale, timezone and Accept-Language. The pool
+  default stays `_country-IT`, and the session browser always launches on it
+  (its geoip fingerprint is shared), so other callers are unaffected. Added for
+  the CX audit: US stores hide or change their chat for Italian visitors.
 - **`proxy: "nordvpn-it"`** (creation only; default `evomi`): the session exits
   through NordVPN's Italian HTTPS proxy (`<it…>.nordvpn.com:89`, a datacenter
   range) instead of Evomi. It exists because Evomi out of credit answers every
