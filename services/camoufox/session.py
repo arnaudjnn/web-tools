@@ -34,7 +34,6 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 import exits
-import proxy_relay
 import nord_relay
 
 log = logging.getLogger("camoufox.session")
@@ -48,8 +47,12 @@ VIDEO_SIZE = {"width": 1152, "height": 800}
 _DEAD = re.compile(r"has been closed|Target closed|Browser closed|Connection closed|cannot switch to a different thread", re.I)
 
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="camoufox-session")
-_cm = None
-_browser = None
+# One browser per exit country (None = the pool default). A context's own proxy
+# is not what decides the exit: measured 2026-12-22, a context given a US proxy
+# (even through a local relay) still left from the browser's Italian launch
+# proxy. So a country gets a browser launched on that country, which also makes
+# its geoip fingerprint (timezone, locale) match the exit.
+_browsers: dict = {}  # country -> (cm, browser)
 _sessions: dict[str, dict[str, Any]] = {}
 
 
@@ -59,7 +62,6 @@ def _close_session(name: str, want_video: bool = False) -> Optional[dict]:
     s = _sessions.pop(name, None)
     if not s:
         return None
-    proxy_relay.stop(f"session:{name}")
     video = None
     try:
         s["ctx"].close()
@@ -97,15 +99,19 @@ def _read_video(page, vdir: str) -> dict:
 
 
 def _drop_browser() -> None:
-    global _cm, _browser
     for n in list(_sessions):
         dead = _sessions.pop(n, None)
         if dead and dead.get("video_dir"):
             shutil.rmtree(dead["video_dir"], ignore_errors=True)
-    cm, _cm, _browser = _cm, None, None
-    if cm is not None:
+    for country in list(_browsers):
+        _drop_country_browser(country)
+
+
+def _drop_country_browser(country) -> None:
+    entry = _browsers.pop(country, None)
+    if entry is not None:
         try:
-            cm.__exit__(None, None, None)
+            entry[0].__exit__(None, None, None)
         except Exception:
             pass
 
@@ -117,21 +123,25 @@ def _reap(now: float) -> None:
             _close_session(n)
 
 
-def _ensure_browser(camoufox_cls, proxy):
-    """The sessions' browser, launched through the FIRST session's own proxy: the
-    launch's geoip lookup goes through it, so a launch no longer depends on Evomi
-    when the session asked for NordVPN (Evomi out of credit answers 402 there).
-    Every context then sets its own proxy."""
-    global _cm, _browser
-    if _browser is not None:
-        return _browser
+def _ensure_browser(camoufox_cls, proxy, country=None):
+    """The browser for `country` (None: the pool default), launched through the
+    FIRST such session's own proxy: the launch's geoip lookup goes through it, so
+    a launch no longer depends on Evomi when the session asked for NordVPN (Evomi
+    out of credit answers 402 there). Every context then sets its own proxy.
+    A country browser with no session left is closed, to keep memory flat."""
+    for other in [c for c in _browsers if c is not None and c != country]:
+        if not any(s.get("country") == other for s in _sessions.values()):
+            log.info("no %s session left: closing that browser", other)
+            _drop_country_browser(other)
+    if country in _browsers:
+        return _browsers[country][1]
     if proxy is None:
         raise RuntimeError("PROXY_URL must be set as http://user:pass@host:port")
     cm = camoufox_cls(headless=True, geoip=True, humanize=True, proxy=proxy)
-    _browser = cm.__enter__()
-    _cm = cm
-    log.info("session browser ready")
-    return _browser
+    browser = cm.__enter__()
+    _browsers[country] = (cm, browser)
+    log.info("session browser ready (%s)", country or "default exit")
+    return browser
 
 
 def _visible_buttons(page) -> list[str]:
@@ -308,8 +318,9 @@ def _do_session(req: dict, camoufox_cls, parse_proxy, proxy_url, new_token, sess
             # The browser launches on the pool's default country whatever the
             # first session asked for: its geoip fingerprint is shared by all.
             launch_proxy = parse_proxy(proxy_url, exit_token)
-            ctx_proxy = exits.relayed(exits.with_country(launch_proxy, country), f"session:{name}") if country else launch_proxy
-        browser = _ensure_browser(camoufox_cls, launch_proxy)
+            launch_proxy = exits.with_country(launch_proxy, country)
+            ctx_proxy = launch_proxy
+        browser = _ensure_browser(camoufox_cls, launch_proxy, country)
         while len(_sessions) >= MAX_SESSIONS:
             oldest = min(_sessions, key=lambda n: _sessions[n]["last_used"])
             log.info("session cap %d reached — evicting %s", MAX_SESSIONS, oldest)

@@ -13,12 +13,7 @@ e.g. a US store that hides its chat from EU visitors, then see a local).
 """
 from __future__ import annotations
 
-import base64
 import re
-import socket
-import ssl
-
-import proxy_relay
 
 # ISO 3166-1 alpha-2 -> (locale, IANA timezone). Countries we have a reason to
 # browse from; extend as needed. A country missing here is still accepted for
@@ -77,22 +72,3 @@ def context_options(country: str | None) -> dict:
         "extra_http_headers": {"Accept-Language": f"{locale},{lang};q=0.9"},
     }
 
-
-def relayed(proxy: dict, key: str) -> dict:
-    """The proxy behind its own local relay (proxy_relay.py): Firefox caches proxy
-    credentials per proxy host, so without this every Evomi context would reuse
-    the first login, and with it the first country. Stop it with
-    proxy_relay.stop(key) when the session closes."""
-    m = re.match(r"^(https?)://([^:/]+):(\d+)$", proxy["server"])
-    if not m:
-        raise ValueError("proxy server must be http(s)://host:port")
-    scheme, host, port = m.group(1), m.group(2), int(m.group(3))
-    auth_b64 = base64.b64encode(f"{proxy['username']}:{proxy['password']}".encode()).decode()
-
-    def connect() -> socket.socket:
-        raw = socket.create_connection((host, port), timeout=30)
-        if scheme == "https":
-            return ssl.create_default_context().wrap_socket(raw, server_hostname=host)
-        return raw
-
-    return {"server": proxy_relay.start(key, connect, auth_b64, label=f"exit {key}")}
