@@ -51,7 +51,7 @@ RUN echo y | python -m camoufox fetch "$CAMOUFOX_BROWSER" && \
 # the session call HANGS rather than failing (measured 2026-12-21).
 RUN python -m playwright install ffmpeg && ls /root/.cache/ms-playwright/ffmpeg-*/ffmpeg-linux
 
-COPY app.py captcha_lib.py exits.py fingerprint.py form_flow.py form_inspect.py form_retry.py form_worker.py launch_health.py nord_relay.py profile_pool.py profile_store.py proxy_session.py score_probe.py session.py target_verdicts.py entrypoint.sh ./
+COPY app.py captcha_lib.py exits.py proxy_relay.py fingerprint.py form_flow.py form_inspect.py form_retry.py form_worker.py launch_health.py nord_relay.py profile_pool.py profile_store.py proxy_session.py score_probe.py session.py target_verdicts.py entrypoint.sh ./
 RUN chmod +x entrypoint.sh
 
 # ONE warmed Camoufox page per container (WORKERS=1) — the persistent SPA

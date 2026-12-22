@@ -32,6 +32,8 @@ import threading
 import time
 import urllib.request
 
+import proxy_relay
+
 log = logging.getLogger("camoufox.nord")
 
 NORD_PORT = 89
@@ -39,8 +41,6 @@ _HOSTS_URL = ("https://api.nordvpn.com/v1/servers/recommendations"
               "?filters[country_id]=106&filters[servers_technologies][identifier]=proxy_ssl&limit=10")
 _HOSTS_TTL_S = 3600
 
-_lock = threading.Lock()
-_relays: dict[str, int] = {}
 _hosts: tuple[float, list[str]] = (0.0, [])
 
 
@@ -69,88 +69,24 @@ def pick_host(token: str) -> str:
     return hosts[sum(token.encode()) % len(hosts)]
 
 
-def with_auth(head: bytes, auth_b64: str) -> bytes:
-    """The client's request head with our Proxy-Authorization (any of its own dropped)."""
-    lines = head.split(b"\r\n")
-    kept = [l for l in lines[1:] if l and not l.lower().startswith(b"proxy-authorization:")]
-    return b"\r\n".join([lines[0], *kept, b"Proxy-Authorization: Basic " + auth_b64.encode(), b"", b""])
+# Shared with every relay (proxy_relay.py); kept under these names for callers and tests.
+with_auth = proxy_relay.with_auth
 
 
-def _pipe(a: socket.socket, b: socket.socket) -> None:
-    try:
-        while True:
-            data = a.recv(65536)
-            if not data:
-                break
-            b.sendall(data)
-    except OSError:
-        pass
-    finally:
-        for s in (a, b):
-            try:
-                s.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-
-
-def _serve(client: socket.socket, host: str, auth_b64: str) -> None:
-    upstream = None
-    try:
-        client.settimeout(30)
-        head = b""
-        while b"\r\n\r\n" not in head:
-            chunk = client.recv(8192)
-            if not chunk:
-                return
-            head += chunk
-            if len(head) > 65536:
-                return
-        head, rest = head.split(b"\r\n\r\n", 1)
+def _connect_tls(host: str):
+    def connect():
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE  # NordVPN's proxy certificate does not name its host
         raw = socket.create_connection((host, NORD_PORT), timeout=30)
-        upstream = ctx.wrap_socket(raw, server_hostname=host)
-        upstream.sendall(with_auth(head + b"\r\n\r\n", auth_b64) + rest)
-        client.settimeout(None)
-        upstream.settimeout(None)
-        t = threading.Thread(target=_pipe, args=(upstream, client), daemon=True)
-        t.start()
-        _pipe(client, upstream)
-        t.join(timeout=5)
-    except Exception as e:  # one connection; the relay keeps serving
-        log.info("nord relay %s: %s", host, str(e)[:160])
-    finally:
-        for s in (client, upstream):
-            if s is not None:
-                try:
-                    s.close()
-                except OSError:
-                    pass
+        return ctx.wrap_socket(raw, server_hostname=host)
+    return connect
 
 
 def relay_url(host: str) -> str:
     """http://127.0.0.1:<port> forwarding to <host>:89, started once per host."""
-    with _lock:
-        port = _relays.get(host)
-        if port:
-            return f"http://127.0.0.1:{port}"
-        user, pw = os.environ.get("NORD_SOCKS_USER"), os.environ.get("NORD_SOCKS_PASS")
-        if not (user and pw):
-            raise RuntimeError("NORD_SOCKS_USER / NORD_SOCKS_PASS are not set on this service")
-        auth_b64 = base64.b64encode(f"{user}:{pw}".encode()).decode()
-        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        srv.bind(("127.0.0.1", 0))
-        srv.listen(64)
-        port = srv.getsockname()[1]
-
-        def accept_loop() -> None:
-            while True:
-                c, _ = srv.accept()
-                threading.Thread(target=_serve, args=(c, host, auth_b64), daemon=True).start()
-
-        threading.Thread(target=accept_loop, name=f"nord-relay-{host}", daemon=True).start()
-        _relays[host] = port
-        log.info("nord relay for %s on 127.0.0.1:%d", host, port)
-        return f"http://127.0.0.1:{port}"
+    user, pw = os.environ.get("NORD_SOCKS_USER"), os.environ.get("NORD_SOCKS_PASS")
+    if not (user and pw):
+        raise RuntimeError("NORD_SOCKS_USER / NORD_SOCKS_PASS are not set on this service")
+    auth_b64 = base64.b64encode(f"{user}:{pw}".encode()).decode()
+    return proxy_relay.start(f"nord:{host}", _connect_tls(host), auth_b64, label=f"nord {host}")

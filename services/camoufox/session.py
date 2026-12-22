@@ -34,6 +34,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 import exits
+import proxy_relay
 import nord_relay
 
 log = logging.getLogger("camoufox.session")
@@ -58,6 +59,7 @@ def _close_session(name: str, want_video: bool = False) -> Optional[dict]:
     s = _sessions.pop(name, None)
     if not s:
         return None
+    proxy_relay.stop(f"session:{name}")
     video = None
     try:
         s["ctx"].close()
@@ -306,7 +308,7 @@ def _do_session(req: dict, camoufox_cls, parse_proxy, proxy_url, new_token, sess
             # The browser launches on the pool's default country whatever the
             # first session asked for: its geoip fingerprint is shared by all.
             launch_proxy = parse_proxy(proxy_url, exit_token)
-            ctx_proxy = exits.with_country(launch_proxy, country)
+            ctx_proxy = exits.relayed(exits.with_country(launch_proxy, country), f"session:{name}") if country else launch_proxy
         browser = _ensure_browser(camoufox_cls, launch_proxy)
         while len(_sessions) >= MAX_SESSIONS:
             oldest = min(_sessions, key=lambda n: _sessions[n]["last_used"])
