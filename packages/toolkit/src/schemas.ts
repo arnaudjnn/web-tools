@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { FORMATS } from './extract.js';
 
 /**
  * The longest browser run Scrapling allows (MAX_FETCH_MS in
@@ -6,6 +7,8 @@ import { z } from 'zod';
  * reject anything above it instead of letting the sidecar cap it silently.
  */
 export const MAX_FETCH_TIMEOUT_MS = 90_000;
+/** web_map: links returned at most. */
+export const MAX_MAP_LINKS = 5000;
 /** web_crawl: URLs per call, and the whole call's wall-clock budget. */
 export const MAX_CRAWL_URLS = 20;
 export const CRAWL_DEADLINE_MS = 300_000;
@@ -26,6 +29,23 @@ export const WebSearchInput = z.object({
     ),
   page: z.number().int().min(1).max(5).optional().describe('Results page (default 1)'),
 });
+
+
+/**
+ * Firecrawl's /scrape `formats`, the deterministic ones: markdown, links, emails,
+ * phoneNumbers, plus vatNumbers (checksum-valid EU VAT numbers; Firecrawl has none).
+ * Absent, a tool answers exactly as it did before formats existed.
+ */
+export const Formats = z
+  .array(z.enum(FORMATS))
+  .min(1)
+  .optional()
+  .describe(
+    'What to return per page, as in Firecrawl\'s /scrape formats: "markdown", "links" (absolute http(s) ' +
+      'links), "emails", "phoneNumbers" (tel: links, international or labelled numbers), "vatNumbers" ' +
+      '(checksum-valid EU VAT numbers with the text around each: IT, DE, FR, BE, NL, AT, PT; a bare ' +
+      'number after an Italian label such as "P.IVA" counts as IT). With formats, the result is JSON.',
+  );
 
 export const WebFetchInput = z.object({
   url: z.string().url().describe('URL to fetch'),
@@ -50,6 +70,7 @@ export const WebFetchInput = z.object({
       'Seconds to settle after the page is stable, before returning (default: 0 — ' +
         'the fetcher already waits for stability). Raise for pages that hydrate slowly.',
     ),
+  formats: Formats,
 });
 
 export const WebHtmlInput = z.object({
@@ -143,6 +164,36 @@ export const WebCrawlInput = z.object({
     .max(MAX_FETCH_TIMEOUT_MS)
     .optional()
     .describe(`Per-URL fetch timeout in milliseconds (default: 60000, max: ${MAX_FETCH_TIMEOUT_MS})`),
+  formats: Formats,
+});
+
+
+/** Firecrawl's /map: the URLs a site exposes, from its sitemaps and its homepage's links. */
+export const WebMapInput = z.object({
+  url: z.string().min(1).describe('The site: a URL or a bare domain ("example.com")'),
+  search: z
+    .string()
+    .optional()
+    .describe(
+      'Orders the links by relevance to these words (matched in the URL and the link text), e.g. ' +
+        '"contatti privacy chi siamo"; links matching none follow in site order.',
+    ),
+  sitemap: z
+    .enum(['skip', 'include', 'only'])
+    .optional()
+    .describe('include (default): sitemaps and homepage links; only: sitemaps alone; skip: homepage links alone'),
+  include_subdomains: z.boolean().optional().describe('Keep links on subdomains of the site (default true)'),
+  ignore_query_parameters: z
+    .boolean()
+    .optional()
+    .describe('Drop the query string, so ?page=2 and ?page=3 are one link (default true)'),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_MAP_LINKS)
+    .optional()
+    .describe(`Max links returned (default and max ${MAX_MAP_LINKS})`),
 });
 
 export const WebSnapshotsInput = z.object({

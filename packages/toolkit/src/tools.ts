@@ -7,6 +7,7 @@ import {
   WebPdfInput,
   WebExecuteJsInput,
   WebCrawlInput,
+  WebMapInput,
   WebSnapshotsInput,
   WebArchiveInput,
   WebBytesInput,
@@ -41,7 +42,8 @@ export const tools: ToolDefinition[] = [
     description:
       'Fetch a URL and return its content as clean markdown, fetched and rendered by the ' +
       'Scrapling sidecar (residential egress + JS-challenge solving). Italian and ' +
-      'bot-walled sources route through the Italian residential Firefox.',
+      'bot-walled sources route through the Italian residential Firefox. Pass `formats` ' +
+      '(as Firecrawl\'s /scrape) for JSON with links, emails, phoneNumbers or vatNumbers too.',
     parameters: WebFetchInput,
     annotations: {
       readOnlyHint: true,
@@ -106,8 +108,23 @@ export const tools: ToolDefinition[] = [
     name: 'web_crawl',
     description:
       'Crawl one or more URLs sequentially and return one payload whose `results` array ' +
-      'holds {url, status_code, success, markdown} per URL',
+      'holds {url, status_code, success, markdown} per URL (Firecrawl\'s batch scrape); ' +
+      '`formats` adds links, emails, phoneNumbers or vatNumbers per URL',
     parameters: WebCrawlInput,
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: 'web_map',
+    description:
+      'List the URLs a site exposes (Firecrawl\'s /map): its sitemaps and its homepage\'s links, ' +
+      'deduplicated, optionally ordered by relevance to `search`. Returns {url, links:[{url, title}], ' +
+      'sources}. Use it to find a site\'s contact or legal pages before web_crawl.',
+    parameters: WebMapInput,
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,

@@ -16,7 +16,9 @@ import { Config } from './config.js';
 import { web_agent } from './agent.js';
 import { errMsg, log } from './log.js';
 import { getJob, startJob, withSiteLimit } from './form_jobs.js';
+import { extractFormats, type Format } from './extract.js';
 import { renderMarkdown } from './markdown.js';
+import { mapSite } from './map.js';
 import { forcedWaitMs, pickBackend, type Backend } from './routing.js';
 import type {
   WebArchiveInput,
@@ -26,6 +28,7 @@ import type {
   WebExecuteJsInput,
   WebFetchInput,
   WebHtmlInput,
+  WebMapInput,
   WebPdfInput,
   WebScreenshotInput,
   WebSearchInput,
@@ -34,7 +37,7 @@ import type {
   WebSessionInput,
 } from './schemas.js';
 import { CRAWL_DEADLINE_MS } from './schemas.js';
-import { scraplingEval, scraplingFetch, scraplingPdf, scraplingScreenshot } from './scrapling.js';
+import { scraplingEval, scraplingFetch, scraplingPdf, scraplingRaw, scraplingScreenshot } from './scrapling.js';
 import { searchSearXNG } from './searxng.js';
 import { SidecarError } from './sidecar.js';
 import { getStats, recordCall } from './stats.js';
@@ -166,11 +169,38 @@ export async function web_search(params: z.infer<typeof WebSearchInput>): Promis
   return data(await searchSearXNG(params.query, { limit: params.limit ?? 10, engines: params.engines, page: params.page }));
 }
 
+/**
+ * One page in the formats asked for: the shape of a web_crawl result, plus each
+ * extracted format (extract.ts). `success` means the page answered 2xx/3xx with
+ * something to read: markdown when markdown was asked for, else any HTML.
+ */
+async function pageResult(url: string, page: FetchedPage, formats: readonly Format[], cssSelector?: string): Promise<Record<string, unknown>> {
+  const base = page.url || url;
+  const md = formats.includes('markdown') && page.html
+    ? await renderMarkdown({ html: page.html, url: base, filter: 'fit', cssSelector })
+    : undefined;
+  const readable = formats.includes('markdown') ? !!md?.markdown : !!page.html;
+  return {
+    url,
+    status_code: page.status,
+    success: page.status < 400 && readable,
+    mode: page.mode,
+    ...(md ? { renderer: md.renderer } : {}),
+    ...(formats.includes('markdown') ? { markdown: md?.markdown ?? '' } : {}),
+    ...extractFormats(page.html, base, formats),
+  };
+}
+
 export async function web_fetch(params: z.infer<typeof WebFetchInput>): Promise<ToolResult> {
   // An explicit delay is a settle time the caller asked for; absent it, the
   // fetcher's own stability wait is the whole story (no hidden default).
   const delayMs = params.delay && params.delay > 0 ? Math.round(params.delay * 1000) : undefined;
   const page = await fetchPage(params.url, { timeoutMs: 60_000, waitMs: delayMs });
+  // Formats asked for: one JSON page, as a web_crawl result (Firecrawl's /scrape).
+  if (params.formats) {
+    const r = await pageResult(params.url, page, params.formats);
+    return json({ ...r, ...(page.url && page.url !== params.url ? { final_url: page.url } : {}) }, r.success !== true);
+  }
   const provenance = `mode=${page.mode}${page.escalated ? ', escalated' : ''}`;
   // The URL we landed on (after redirects), so relative links resolve right.
   const markdown = page.html
@@ -223,23 +253,44 @@ export async function web_crawl(params: z.infer<typeof WebCrawlInput>): Promise<
   for (const url of params.urls) {
     try {
       const page = await fetchPage(url, { timeoutMs: params.timeout_ms ?? 60_000, deadlineAt });
-      const { markdown, renderer } = page.html
-        ? await renderMarkdown({ html: page.html, url: page.url || url, filter: 'fit', cssSelector: params.css_selector })
-        : { markdown: '', renderer: undefined };
-      results.push({
-        url,
-        status_code: page.status,
-        success: page.status < 400 && !!markdown,
-        mode: page.mode,
-        ...(renderer ? { renderer } : {}),
-        markdown,
-      });
+      results.push(await pageResult(url, page, params.formats ?? ['markdown'], params.css_selector));
     } catch (err) {
       log(`web_crawl: ${url} failed:`, errMsg(err));
       results.push({ url, status_code: 0, success: false, error: errMsg(err) });
     }
   }
   return json({ results }, results.every((r) => r.success !== true));
+}
+
+/**
+ * Firecrawl's /map: the site's URLs from its sitemaps (robots.txt's, else
+ * /sitemap.xml) and its homepage's links, deduplicated, optionally ranked by
+ * `search`. Sitemaps are read as plain text through the routed raw fetch; the
+ * homepage through the same fetcher as web_fetch.
+ */
+export async function web_map(params: z.infer<typeof WebMapInput>): Promise<ToolResult> {
+  const r = await mapSite(params, {
+    raw: (url) => rawText(url),
+    page: async (url) => {
+      const p = await fetchPage(url, { timeoutMs: 60_000 });
+      return { status: p.status, url: p.url || url, html: p.html };
+    },
+  });
+  return json(r, r.links.length === 0);
+}
+
+/** A plain-text GET (sitemaps, robots.txt) on the host's egress, the other as fallback. */
+async function rawText(url: string): Promise<{ status: number; body: string }> {
+  return routed(url, 'rawText', {
+    scrapling: async () => {
+      const r = await scraplingRaw({ url, timeoutMs: 30_000 });
+      return { status: r.status, body: r.body };
+    },
+    camoufox: async () => {
+      const r = await camoufoxBytes({ url, timeoutMs: 30_000 });
+      return { status: r.status, body: Buffer.from(r.b64, 'base64').toString('utf8') };
+    },
+  });
 }
 
 // ── Captures ─────────────────────────────────────────────────────────
@@ -669,6 +720,7 @@ const impls: Record<ToolName, (params: any) => Promise<ToolResult>> = {
   web_pdf,
   web_execute_js,
   web_crawl,
+  web_map,
   web_snapshots,
   web_archive,
   web_usage_stats,

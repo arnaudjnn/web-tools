@@ -2,10 +2,10 @@
 
 **Web tools for AI agents to search, read, and act on the web, on your own infrastructure.**
 
-Fifteen tools your agent calls over [MCP](https://modelcontextprotocol.io/), REST, or a CLI:
+Twenty tools your agent calls over [MCP](https://modelcontextprotocol.io/), REST, or a CLI:
 
 - **Search**: `web_search` (SearXNG metasearch: Google, Brave, DuckDuckGo and more)
-- **Read**: `web_fetch` returns clean markdown, plus `web_html`, `web_crawl`, `web_screenshot`, `web_pdf`, `web_bytes`, and the Wayback Machine (`web_snapshots`, `web_archive`)
+- **Read**: `web_fetch` returns clean markdown, or Firecrawl-style `formats` (links, emails, phone numbers, VAT numbers), plus `web_html`, `web_crawl`, `web_map`, `web_screenshot`, `web_pdf`, `web_bytes`, and the Wayback Machine (`web_snapshots`, `web_archive`)
 - **Act**: `web_form_submit` fills and submits a form with a guarded single POST; `web_execute_js`, `web_eval` and `web_spa_fetch` drive pages in a real browser, and `web_session` holds a named page (a login) across calls
 - **Operate**: `web_recycle` (fresh browser and exit IP), `web_usage_stats` (call counts and proxy cost)
 
@@ -101,7 +101,7 @@ Browser form execution uses Camoufox's [single-attempt form contract](services/c
 
 ## Tools
 
-The server exposes eighteen tools over MCP (a few REST-only diagnostics besides).
+The server exposes twenty tools over MCP (a few REST-only diagnostics besides).
 
 ### `web_search`
 
@@ -126,8 +126,28 @@ route through Camoufox.
 | `url`     | string (required) | URL to fetch                                                             |
 | `f`       | enum (optional)   | Content filter: `fit` (body only, default) or `raw` (whole document)     |
 | `delay`   | number (optional) | Seconds to settle after the page is stable (default: 0)                  |
+| `formats` | string[] (optional) | What to return, as Firecrawl's /scrape formats: `markdown`, `links`, `emails`, `phoneNumbers`, `vatNumbers` |
 
-Returns the page content as markdown.
+Returns the page content as markdown. With `formats`, returns one JSON page
+instead: `{ url, final_url?, status_code, success, mode, markdown?, links?,
+emails?, phoneNumbers?, vatNumbers? }`.
+
+The formats besides markdown are read off the HTML by fixed rules, with no LLM
+(`packages/toolkit/src/extract.ts`):
+
+- `links`: absolute http(s) links, fragment dropped, once each.
+- `emails`: `mailto:` links, Cloudflare-protected addresses (`data-cfemail`),
+  and addresses in the text.
+- `phoneNumbers`: `tel:` links, international numbers (`+CC…`), and numbers
+  after a label (Tel., Cell., Phone, Fax…). A bare run of digits is not taken:
+  it is as likely a VAT number or a price.
+- `vatNumbers`: EU VAT numbers whose checksum holds, for IT, DE, FR, BE, NL, AT
+  and PT, as `{ value, country, number, context }`. A prefixed number counts
+  anywhere; a bare 11-digit number counts as Italian only after a label such as
+  "P.IVA", "P.I.", "C.F." or "VAT". `context` is the text around it, so a caller
+  can tell the site owner's number from the web designer's. EU law requires a
+  business to print its VAT number on its site, so this is the most reliable
+  answer to "who runs this site".
 
 **There is no engine or mode parameter.** Which fetcher runs, whether it goes
 out through the residential proxy, and whether it solves a JS challenge are all
@@ -204,11 +224,39 @@ Crawl one or more URLs sequentially through the same pipeline as `web_fetch`
 | `css_selector`| string (optional)   | Convert only elements matching this selector           |
 | `timeout_ms`  | number (optional)   | Per-URL fetch timeout (default: 60000, max: 90000)     |
 
+`formats` (as in `web_fetch`) adds the requested formats to each result;
+without it, each result is markdown only. This is Firecrawl's batch scrape:
+Firecrawl's `/crawl` discovers links itself, this takes your list (use
+`web_map` to build one).
+
 Returns `{ results: [{ url, status_code, success, mode, renderer, markdown }] }`
 (`renderer` is `scrapling` or `local`). A failed URL reports
 `{ url, status_code: 0, success: false, error }` in its own slot without
 sinking the batch. The whole crawl has a 300 s budget; URLs it does not reach
 come back the same way.
+
+### `web_map`
+
+List the URLs a site exposes, as Firecrawl's `/map`: the sitemaps (from
+`robots.txt`, else `/sitemap.xml`; indexes followed, at most 10 files read) and
+the homepage's links, deduplicated.
+
+| Parameter                 | Type              | Description                                                        |
+| ------------------------- | ----------------- | ------------------------------------------------------------------ |
+| `url`                     | string (required) | The site: a URL or a bare domain                                    |
+| `search`                  | string (optional) | Order links by how many of these words the URL or link text holds |
+| `sitemap`                 | enum (optional)   | `include` (default), `only`, or `skip`                              |
+| `include_subdomains`      | boolean (optional)| Keep subdomain links (default true)                                 |
+| `ignore_query_parameters` | boolean (optional)| Drop query strings (default true)                                   |
+| `limit`                   | number (optional) | Max links (default and max 5000)                                    |
+
+Returns `{ url, links: [{ url, title? }], sources: { sitemaps, homepage }, warning? }`.
+Sitemaps are read as plain text on the host's egress (Italian sites through the
+Italian exit); the homepage through the same fetcher as `web_fetch`.
+
+A domain's contact details in two calls: `web_map` with `search: "contact
+privacy legal"`, then `web_crawl` on the first few links with `formats:
+["vatNumbers", "emails", "phoneNumbers"]`.
 
 ### `web_snapshots`
 
@@ -494,8 +542,9 @@ document the feature.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Web search | `/search` | `/search` | own neural index | `/search` | SERP API | — | SearXNG metasearch (no own index, no semantic search) |
 | Fetch → markdown | `/scrape` | `/extract` | `/contents` (text) | `/fetch` | Web Unlocker, MCP `scrape_as_markdown` | — | `web_fetch` |
-| Crawl | `/crawl` | `/crawl` | subpages (≤100) | — | Crawl API | — | `web_crawl` (your URL list; no link discovery yet) |
-| Site map | `/map` | `/map` | — | — | Crawl API | — | **not yet** |
+| Crawl | `/crawl` | `/crawl` | subpages (≤100) | — | Crawl API | — | `web_crawl` (your URL list, as Firecrawl's batch scrape) |
+| Site map | `/map` | `/map` | — | — | Crawl API | — | `web_map` (sitemaps + homepage links) |
+| Emails / phones / VAT numbers | `emails`, `phoneNumbers` formats | — | — | — | — | — | `formats` on `web_fetch` / `web_crawl`, plus `vatNumbers` (checksum-valid EU VAT) |
 | Structured (schema) extract | JSON format | — | JSON-schema summaries | structured output | per-site Scraper APIs | — | **not yet** |
 | Screenshot / page → PDF | screenshot / — | — | — | — | via Browser API | — | both |
 | Anti-bot fetch | yes (cloud only) | — | — | — | Web Unlocker, CAPTCHA solving | stealth, proxies, CAPTCHA solving | residential exits you supply, stealth Firefox, JS-challenge solve; **no CAPTCHA solver** |
@@ -506,7 +555,7 @@ document the feature.
 | Price | 1,000 free credits/mo; from $16/mo for 5,000 | 1,000 free credits/mo; $0.008/credit | $7/1k searches, $1/1k pages | $0.005-0.006/search, $0.001-0.006/fetch | Web Unlocker $1.5/1k; 5,000 free MCP req/mo | $0.02/browser-hour + proxy $5/GB + model cost +20% | Railway hosting + your proxy bandwidth; no per-call fee |
 
 What the hosted products still do better: their own search indexes (Exa's
-semantic search especially), schema-driven extraction, site maps, research
+semantic search especially), schema-driven extraction, research
 endpoints, and managed CAPTCHA solving. web-tools covers search, read, capture
 and forms on infrastructure you control.
 

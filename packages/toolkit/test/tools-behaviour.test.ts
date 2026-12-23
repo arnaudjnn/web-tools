@@ -233,3 +233,77 @@ describe('client wire format', () => {
     ]);
   });
 });
+
+describe('formats (Firecrawl /scrape)', () => {
+  const FOOTER = '<html><body><a href="/contatti">c</a><a href="mailto:info@a.com">m</a><p>Tel. 0577 998907 · P.IVA 07130860484</p></body></html>';
+
+  it('web_fetch without formats answers markdown text exactly as before', async () => {
+    fakeSidecars({ scrapling: (p, b) => (p === '/fetch' ? page(b.url, 200, FOOTER) : { json: { markdown: 'md' } }) });
+    const r = await functionMap.web_fetch({ url: 'https://a.com/' });
+    expect(textOf(r)).toBe('md');
+  });
+
+  it('web_fetch with formats answers one JSON page and skips the render when markdown is not asked', async () => {
+    const calls = fakeSidecars({ scrapling: (p, b) => (p === '/fetch' ? page('https://www.a.com/', 200, FOOTER) : { json: { markdown: 'md' } }) });
+    const r = await functionMap.web_fetch({ url: 'https://a.com/', formats: ['links', 'emails', 'phoneNumbers', 'vatNumbers'] });
+    expect(r.isError).toBe(false);
+    const body = bodyOf(r);
+    expect(body).toMatchObject({
+      url: 'https://a.com/', final_url: 'https://www.a.com/', status_code: 200, success: true, mode: 'fast',
+      links: ['https://www.a.com/contatti'], emails: ['info@a.com'], phoneNumbers: ['0577998907'],
+    });
+    expect(body.vatNumbers).toEqual([expect.objectContaining({ value: 'IT07130860484', country: 'IT' })]);
+    expect(body).not.toHaveProperty('markdown');
+    expect(calls.map((c) => c.path)).toEqual(['/fetch']);
+  });
+
+  it('web_fetch with formats: a blocked page is isError with success:false', async () => {
+    fakeSidecars({ scrapling: (p, b) => (p === '/fetch' ? page(b.url, 403, FOOTER) : { json: { markdown: 'wall' } }) });
+    const r = await functionMap.web_fetch({ url: 'https://a.com/', formats: ['markdown', 'vatNumbers'] });
+    expect(r.isError).toBe(true);
+    expect(bodyOf(r)).toMatchObject({ status_code: 403, success: false, markdown: 'wall' });
+  });
+
+  it('web_crawl carries the formats per URL, markdown included when asked', async () => {
+    fakeSidecars({ scrapling: (p, b) => (p === '/fetch' ? page(b.url, 200, FOOTER) : { json: { markdown: `md of ${b.url}` } }) });
+    const r = await functionMap.web_crawl({ urls: ['https://a.com/', 'https://a.com/contatti'], formats: ['markdown', 'vatNumbers'] });
+    const results = bodyOf(r).results;
+    expect(results).toHaveLength(2);
+    expect(results[1]).toMatchObject({ url: 'https://a.com/contatti', success: true, renderer: 'scrapling', markdown: 'md of https://a.com/contatti' });
+    expect(results[1].vatNumbers[0].value).toBe('IT07130860484');
+    expect(results[1]).not.toHaveProperty('emails');
+  });
+});
+
+describe('web_map', () => {
+  it('reads sitemaps through /raw and the homepage through /fetch, ranked by search', async () => {
+    const calls = fakeSidecars({
+      scrapling: (p, b) => {
+        if (p === '/raw') {
+          const body = b.url.endsWith('/robots.txt')
+            ? 'Sitemap: https://a.com/sm.xml'
+            : '<urlset><url><loc>https://a.com/</loc></url><url><loc>https://a.com/privacy</loc></url></urlset>';
+          return { json: { status: 200, url: b.url, body, size: body.length, mode: 'fast' } };
+        }
+        return page(b.url, 200, '<a href="/contatti">Contatti</a>');
+      },
+    });
+    const r = await functionMap.web_map({ url: 'a.com', search: 'contatti' });
+    expect(r.isError).toBe(false);
+    const body = bodyOf(r);
+    expect(body.links.map((l: { url: string }) => l.url)).toEqual(['https://a.com/contatti', 'https://a.com/', 'https://a.com/privacy']);
+    expect(body.sources).toEqual({ sitemaps: 1, homepage: true });
+    expect(calls.map((c) => `${c.path} ${c.body.url}`)).toEqual([
+      '/raw https://a.com/robots.txt', '/raw https://a.com/sm.xml', '/fetch https://a.com/',
+    ]);
+  });
+
+  it('an Italian site reads its sitemaps through the Italian exit, and no links at all is isError', async () => {
+    const calls = fakeSidecars({
+      camoufox: (p) => (p === '/bytes' ? { json: { status: 404, b64: '' } } : { json: { status: 500, url: 'https://a.it/', html: '' } }),
+    });
+    const r = await functionMap.web_map({ url: 'a.it' });
+    expect(r.isError).toBe(true);
+    expect(calls.filter((c) => c.host === 'camoufox').map((c) => c.path)).toContain('/bytes');
+  });
+});

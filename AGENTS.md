@@ -34,7 +34,7 @@ lives here is the map, the benchmark that shaped the architecture, and the traps
   socket a restarted replica had closed failed forms as `UND_ERR_SOCKET`. No retries anywhere (forms: a lost response may hide a
   submission). Client aborts: Scrapling timeout+25 s, Camoufox +30 s, forms +60 s.
 - One result shape: every tool returns an MCP `ToolResult`; `functionMap` wraps
-  each in `instrument()` (counts calls/bytes/errors for **all 17** tools (incl. `web_form_inspect`, `web_agent`), turns a
+  each in `instrument()` (counts calls/bytes/errors for **every** tool (incl. `web_form_inspect`, `web_agent`), turns a
   throw into `isError`). JSON-native tools (`output:'data'`: search, snapshots,
   archive, usage_stats) also set `data`, which REST returns bare (500 `{error}` on
   failure) — the v0 contract `health.py` parses. Screenshots are MCP `image`,
@@ -46,6 +46,17 @@ lives here is the map, the benchmark that shaped the architecture, and the traps
   timeout shrinks to fit), shaped `{results:[{url,status_code,success,mode,
   renderer,markdown}]}`; a failed or unreached URL is
   `{url,status_code:0,success:false,error}` inside the same array.
+- **`formats` and `web_map` follow Firecrawl's names** (`/scrape` formats `links`,
+  `emails`, `phoneNumbers`; `/map`), plus `vatNumbers`, which Firecrawl lacks. All
+  are fixed rules over the fetched HTML (`extract.ts`, `map.ts`), never an LLM: a VAT
+  number carries a checksum, so a pattern is exact where a model invents digits.
+  Without `formats`, `web_fetch` answers markdown text exactly as before. Text is
+  read with block elements as newlines (no number or address crosses a table cell)
+  and inline elements joined; emails are read on a spaced copy too, so a neighbour
+  glued to an address ("info@x.itTel") is dropped. Measured 2026-12-23 on 292 Italian
+  agency sites: every P.IVA a loose regex found, plus 2. `web_map` reads sitemaps
+  through the routed raw fetch (Scrapling `/raw`, Camoufox `/bytes` for Italian
+  hosts), at most 10 sitemap files.
 - `delay` is explicit-only (no hidden 2 s default), 0–60 s. `WebFetchInput.f` is
   `raw|fit` only; `css_selector` implies `fit`. Fetch-shaped `timeout_ms` max is
   90000 = Scrapling `MAX_FETCH_MS` (a vitest asserts they match); above it is a

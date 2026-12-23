@@ -7,8 +7,10 @@ export function registerFetchCommand(program: Command) {
     .description('Fetch a URL and return its content as markdown')
     .argument('<url>', 'URL to fetch')
     .option('-f, --filter <strategy>', 'Content filter: raw, fit (default: fit)')
-    .action(async (url: string, opts: { filter?: string }) => {
-      printResult(await runTool('web_fetch', { url, ...(opts.filter ? { f: opts.filter } : {}) }));
+    .option('--formats <list>', 'Comma-separated: markdown,links,emails,phoneNumbers,vatNumbers (JSON output)')
+    .action(async (url: string, opts: { filter?: string; formats?: string }) => {
+      const formats = opts.formats?.split(',').map((f) => f.trim()).filter(Boolean);
+      printResult(await runTool('web_fetch', { url, ...(opts.filter ? { f: opts.filter } : {}), ...(formats?.length ? { formats } : {}) }));
     });
 
   program
