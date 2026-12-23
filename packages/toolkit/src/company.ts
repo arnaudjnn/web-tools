@@ -38,6 +38,7 @@ export type CompanyParams = {
   vat?: string;
   city?: string;
   country?: string;
+  /** Sites read at most per search (default 3). */
   limit?: number;
   engines?: string;
   formats?: CompanyFormat[];
@@ -75,6 +76,9 @@ export type CompanyResult = {
     rank: number;
     query: string;
     vatNumber: { value: string; context: string };
+    /** False when the site also prints another valid VAT number, not a maker's: a site two
+     *  businesses share (partners, a group), where the number asked for is one of them. */
+    exclusive: boolean;
     emails: string[];
     phoneNumbers: string[];
     pages: string[];
@@ -112,15 +116,15 @@ export function bareVat(vat: string | undefined, country = 'IT'): string | undef
 }
 
 /** The searches to run, in order, stopping at the first site that prints the number. */
-export function companyQueries(p: CompanyParams): { query: string; engines: string | undefined }[] {
+export function companyQueries(p: CompanyParams): { query: string; engines: string | undefined; vatQuery?: string }[] {
   const trading = tradingName(p.name);
   const vat = bareVat(p.vat, p.country);
   const own = (fallback: string | undefined) => p.engines ?? fallback;
-  const qs: { query: string; engines: string | undefined }[] = [
+  const qs: { query: string; engines: string | undefined; vatQuery?: string }[] = [
     { query: [trading, p.city].filter(Boolean).join(' '), engines: own('yahoo') },
   ];
   if (vat) {
-    qs.push({ query: `"${vat}"`, engines: own(undefined) });
+    qs.push({ query: `"${vat}"`, engines: own(undefined), vatQuery: vat });
     qs.push({ query: `${trading} partita iva ${vat}`, engines: own('yahoo') });
   }
   return qs;
@@ -273,7 +277,7 @@ function asked(c: SiteRead, formats: readonly CompanyFormat[]): Partial<SiteRead
 export async function findCompanySite(p: CompanyParams, f: CompanyFetchers, deadlineMs = COMPANY_DEADLINE_MS): Promise<CompanyResult> {
   const t0 = Date.now();
   const deadlineAt = t0 + deadlineMs;
-  const limit = p.limit ?? 5;
+  const limit = p.limit ?? 3;
   const formats = p.formats ?? DEFAULT_COMPANY_FORMATS;
   const vat = bareVat(p.vat, p.country);
   const queries: QueryOutcome[] = [];
@@ -282,7 +286,7 @@ export async function findCompanySite(p: CompanyParams, f: CompanyFetchers, dead
   let match: SiteRead | undefined;
 
   for (const q of companyQueries(p)) {
-    if (match || candidates.length >= limit || Date.now() >= deadlineAt) break;
+    if (match || Date.now() >= deadlineAt) break;
     let results: SearchResult[];
     try {
       results = await f.search(q.query, q.engines);
@@ -294,7 +298,10 @@ export async function findCompanySite(p: CompanyParams, f: CompanyFetchers, dead
     const fresh: Candidate[] = [];
     results.forEach((r, i) => {
       const domain = candidateDomain(r.url);
-      if (!domain || seen.has(domain) || candidates.length + fresh.length >= limit) return;
+      if (!domain || seen.has(domain) || fresh.length >= limit) return;
+      // the number searched for: engines that ignore the quotes answer anything, so a result
+      // counts only when it shows the number
+      if (q.vatQuery && !`${r.url} ${r.title} ${r.description}`.replace(/[\s.]/g, '').includes(q.vatQuery)) return;
       seen.add(domain);
       fresh.push({ domain, url: r.url, title: r.title, rank: i + 1, query: q.query });
     });
@@ -310,6 +317,7 @@ export async function findCompanySite(p: CompanyParams, f: CompanyFetchers, dead
   return {
     match: match && own
       ? { domain: match.domain, url: own.url, rank: match.rank, query: match.query, vatNumber: { value: own.value, context: own.context },
+          exclusive: !match.vatNumbers.some((v) => v.number !== vat && !isMakers(v)),
           emails: match.emails, phoneNumbers: match.phoneNumbers, pages: match.pages }
       : null,
     candidates: candidates.map((c) => asked(c, formats)),

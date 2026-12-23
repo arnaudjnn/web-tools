@@ -33,7 +33,8 @@ function web(pages: Record<string, string | Error>, results: Record<string, stri
       searched.push(`${engines ?? 'default'}: ${query}`);
       const r = results[query];
       if (r instanceof Error) throw r;
-      return (r ?? []).map((url) => ({ url, title: url, description: '' }));
+      // a result's snippet shows the number when the query is the number
+      return (r ?? []).map((url) => ({ url, title: url, description: query.startsWith('"') ? `P.IVA ${query.replace(/"/g, '')}` : '' }));
     },
     page: async (url) => {
       fetched.push(url);
@@ -65,7 +66,7 @@ describe('companyQueries', () => {
   it('the name and town on yahoo, then the quoted number, then name + number', () => {
     expect(companyQueries({ name: 'NANI IMMOBILIARE DI NANI CARLO', city: 'PIACENZA', vat: `IT${VAT}` })).toEqual([
       { query: 'NANI IMMOBILIARE PIACENZA', engines: 'yahoo' },
-      { query: `"${VAT}"`, engines: undefined },
+      { query: `"${VAT}"`, engines: undefined, vatQuery: VAT },
       { query: `NANI IMMOBILIARE partita iva ${VAT}`, engines: 'yahoo' },
     ]);
   });
@@ -161,6 +162,34 @@ describe('findCompanySite', () => {
     const wrong = await findCompanySite({ name: 'TIMONE S.R.L.', vat: VAT }, web(pages, results));
     expect(wrong.match).toBeNull();
     expect(wrong.queries.map((q) => q.query)).toEqual(['TIMONE', `"${VAT}"`, `TIMONE partita iva ${VAT}`]);
+  });
+
+  it('the quoted number: a result not showing it is never read (engines that ignore quotes)', async () => {
+    const f = web({ 'https://timone.it/': html(`Timone P.IVA ${VAT}`) }, { [`"${VAT}"`]: ['https://timone.it/'] });
+    f.search = async (query) => (query.startsWith('"')
+      ? [{ url: 'https://www.npmjs.com/x', title: 'npm', description: 'packages' }, { url: 'https://timone.it/', title: 'Timone', description: `P. IVA ${VAT}` }]
+      : []);
+    const r = await findCompanySite({ name: 'TIMONE S.R.L.', vat: VAT, engines: 'bing' }, f);
+    expect(r.match?.domain).toBe('timone.it');
+    expect(r.candidates.map((c) => c.domain)).not.toContain('npmjs.com');
+  });
+
+  it('a site printing another business\'s number too is a match, not exclusive', async () => {
+    const f = web({ 'https://studio.it/': html(`Rossi P.IVA ${VAT} - Bianchi P.IVA ${OTHER}`) }, { STUDIO: ['https://studio.it/'] });
+    const r = await findCompanySite({ name: 'STUDIO SRL', vat: VAT }, f);
+    expect(r.match).toMatchObject({ domain: 'studio.it', exclusive: false });
+    const g = web({ 'https://studio.it/': html(`Rossi P.IVA ${VAT} realizzato da Web Srl P.IVA ${OTHER}`) }, { STUDIO: ['https://studio.it/'] });
+    expect((await findCompanySite({ name: 'STUDIO SRL', vat: VAT }, g)).match).toMatchObject({ exclusive: true });
+  });
+
+  it('every search runs with its own budget of `limit` sites', async () => {
+    const junk = ['https://j1.it/', 'https://j2.it/', 'https://j3.it/', 'https://j4.it/'];
+    const pages: Record<string, string> = Object.fromEntries(junk.map((u) => [u, html('niente')]));
+    pages['https://imi.it/'] = html(`IMI srl P.IVA ${VAT}`);
+    const f = web(pages, { [`${tradingName('I.M.I. S.R.L.')} BERGAMO`]: junk, [`"${VAT}"`]: ['https://imi.it/'] });
+    const r = await findCompanySite({ name: 'I.M.I. S.R.L.', vat: VAT, city: 'BERGAMO', limit: 3 }, f);
+    expect(r.match?.domain).toBe('imi.it');
+    expect(r.candidates.map((c) => c.domain)).toEqual(['j1.it', 'j2.it', 'j3.it', 'imi.it']);
   });
 
   it('reads at most `limit` sites, and returns only the formats asked for', async () => {

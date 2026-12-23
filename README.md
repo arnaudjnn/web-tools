@@ -284,16 +284,19 @@ networks, company directories and franchise networks are never candidates.
 | `vat`     | string (optional) | VAT number; without it there is no `match`, only the sites read            |
 | `city`    | string (optional) | Town, added to the name search                                             |
 | `country` | string (optional) | ISO country of the VAT number (default `IT`)                               |
-| `limit`   | number (optional) | Candidate sites read at most (1–8, default 5)                              |
+| `limit`   | number (optional) | Candidate sites read at most per search (1–5, default 3)                   |
 | `engines` | string (optional) | Engines for every query                                                     |
 | `formats` | array (optional)  | Per site: `emails`, `phoneNumbers`, `vatNumbers` (default all), `links`   |
 
-Returns `{ match: { domain, url, rank, query, vatNumber: { value, context }, emails,
+Returns `{ match: { domain, url, rank, query, vatNumber: { value, context }, exclusive, emails,
 phoneNumbers, pages } | null, candidates: [{ domain, url, title, rank, query, status,
 matches, vatNumbers, emails, phoneNumbers, pages }], queries: [{ query, engines,
 results, error? }], took_ms }`. A site is a match only when it prints that number as
 its own: not in a web designer's credit ("realizzato da"…), and not on a site printing
-more than 3 VAT numbers (a directory). The call has a 90 s budget.
+more than 3 VAT numbers (a directory). `exclusive` is false when the site prints
+another business's number too (partners or a group sharing one site). Results of the
+quoted-number search count only when they show the number (engines that ignore quotes
+answer anything). The call has a 90 s budget.
 
 ### `web_snapshots`
 

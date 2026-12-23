@@ -62,7 +62,7 @@ export const WebCompanySiteInput = z.object({
     .describe('Its VAT number ("IT01234567897" or "01234567897"). Without it nothing can be proved: no `match`, only the sites read.'),
   city: z.string().optional().describe('Its town, which narrows the name search ("Rapallo")'),
   country: z.string().length(2).optional().describe('ISO country of the VAT number (default "IT")'),
-  limit: z.number().int().min(1).max(8).optional().describe('Candidate sites to read at most (default 5)'),
+  limit: z.number().int().min(1).max(5).optional().describe('Candidate sites read at most per search (default 3; up to 3 searches)'),
   engines: z.string().optional().describe('Search engines for every query (default: "yahoo" for the name, SearXNG\'s for the quoted VAT number)'),
   formats: z
     .array(z.enum(COMPANY_FORMATS))
