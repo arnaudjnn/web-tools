@@ -45,7 +45,7 @@ export const WebSearchInput = z.object({
     .string()
     .optional()
     .describe(
-      'Comma-separated list of engines to use (e.g. "yahoo", "yahoo,bing"). Overrides the default engines. "yahoo" is fetched by a stealth browser on a residential exit ("yahoo-it": the same through NordVPN's Italian proxy, flat-fee, residential only as fallback) and honours site: (use it for site:linkedin.com/in); each listed engine is asked separately and merged.',
+      'Comma-separated list of engines to use (e.g. "yahoo", "yahoo,bing"). Overrides the default engines. "yahoo" is fetched by a stealth browser on a residential exit ("yahoo-it": the same through NordVPN Italy, flat-fee, residential only as fallback) and honours site: (use it for site:linkedin.com/in); each listed engine is asked separately and merged.',
     ),
   page: z.number().int().min(1).max(5).optional().describe('Results page (default 1)'),
   formats: Formats.describe(
