@@ -199,11 +199,23 @@ export function isMakers(v: VatNumber): boolean {
   return MAKER.test(before);
 }
 
+/** Mailbox providers: an address there names no business's own domain. */
+const MAILBOXES = /^(gmail|googlemail|libero|hotmail|outlook|live|msn|yahoo|ymail|icloud|me|alice|tin|tiscali|virgilio|email|fastwebnet|inwind|iol|aruba|pec|legalmail|postacert|katamail|tim|vodafone|teletu|jumpy|supereva)\./;
+
+/** A number printed beside ANOTHER domain's address belongs to that business: a site hosting
+ *  another agency's pages ("P.IVA X info@agenziacontinental.it" on silver.bo.it, measured
+ *  2026-12-23), a network's privacy notice. A free mailbox (gmail…) names no one. */
+export function namesOtherDomain(v: VatNumber, domain: string): boolean {
+  const own = domain.toLowerCase().replace(/^www\./, '');
+  const named = [...v.context.toLowerCase().matchAll(/(?:@|www\.|https?:\/\/)([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})/g)].map((m) => m[1]!.replace(/^www\./, ''));
+  return named.some((d) => !MAILBOXES.test(d) && d !== own && !d.endsWith(`.${own}`) && !own.endsWith(`.${d}`));
+}
+
 /** The printed number this site states as its own, when it is `vat`: not in a maker's credit,
- *  and not on a site listing many businesses. */
-export function ownVat(site: Pick<SiteRead, 'vatNumbers'>, vat: string): SiteVat | undefined {
+ *  not beside another domain's address, and not on a site listing many businesses. */
+export function ownVat(site: Pick<SiteRead, 'vatNumbers' | 'domain'>, vat: string): SiteVat | undefined {
   if (new Set(site.vatNumbers.map((v) => v.value)).size > MAX_SITE_VATS) return undefined;
-  return site.vatNumbers.find((v) => v.number === vat && !isMakers(v));
+  return site.vatNumbers.find((v) => v.number === vat && !isMakers(v) && !namesOtherDomain(v, site.domain));
 }
 
 type Candidate = { domain: string; url: string; title: string; rank: number; query: string };

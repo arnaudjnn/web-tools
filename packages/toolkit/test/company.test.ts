@@ -102,14 +102,19 @@ describe('contactPages', () => {
 describe('ownVat', () => {
   const v = (number: string, context: string) => ({ value: `IT${number}`, country: 'IT', number, context, url: 'https://a.it/' });
   it('the number asked for, printed as the site\'s own', () => {
-    expect(ownVat({ vatNumbers: [v(VAT, `Agenzia Timone P.IVA ${VAT}`)] }, VAT)?.number).toBe(VAT);
+    expect(ownVat({ domain: 'a.it', vatNumbers: [v(VAT, `Agenzia Timone P.IVA ${VAT}`)] }, VAT)?.number).toBe(VAT);
   });
   it('not in a web designer\'s credit', () => {
-    expect(ownVat({ vatNumbers: [v(VAT, `Realizzato da WebStudio P.IVA ${VAT}`)] }, VAT)).toBeUndefined();
+    expect(ownVat({ domain: 'a.it', vatNumbers: [v(VAT, `Realizzato da WebStudio P.IVA ${VAT}`)] }, VAT)).toBeUndefined();
+  });
+  it('not beside another domain\'s address; a free mailbox names no one', () => {
+    expect(ownVat({ domain: 'silver.bo.it', vatNumbers: [v(VAT, `0533 327410 info@agenziacontinental.it P.IVA ${VAT}`)] }, VAT)).toBeUndefined();
+    expect(ownVat({ domain: 'agenziacontinental.it', vatNumbers: [v(VAT, `info@agenziacontinental.it P.IVA ${VAT}`)] }, VAT)?.number).toBe(VAT);
+    expect(ownVat({ domain: 'immobiliarelunetto.it', vatNumbers: [v(VAT, `immobiliare.lunetto@gmail.com P.IVA ${VAT}`)] }, VAT)?.number).toBe(VAT);
   });
   it('not on a site listing more than 3 businesses', () => {
     const many = [VAT, OTHER, THIRD, '00000000001'].map((n) => v(n, `P.IVA ${n}`));
-    expect(ownVat({ vatNumbers: many }, VAT)).toBeUndefined();
+    expect(ownVat({ domain: 'a.it', vatNumbers: many }, VAT)).toBeUndefined();
   });
 });
 
