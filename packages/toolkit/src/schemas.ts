@@ -45,7 +45,7 @@ export const WebSearchInput = z.object({
     .string()
     .optional()
     .describe(
-      'Comma-separated list of engines to use (e.g. "yahoo", "yahoo,bing"). Overrides the default engines. "yahoo" is fetched by a stealth browser on a residential exit and honours site: (use it for site:linkedin.com/in); each listed engine is asked separately and merged.',
+      'Comma-separated list of engines to use (e.g. "yahoo", "yahoo,bing"). Overrides the default engines. "yahoo" is fetched by a stealth browser on a residential exit ("yahoo-it": the same through NordVPN's Italian proxy, flat-fee, residential only as fallback) and honours site: (use it for site:linkedin.com/in); each listed engine is asked separately and merged.',
     ),
   page: z.number().int().min(1).max(5).optional().describe('Results page (default 1)'),
   formats: Formats.describe(
@@ -63,7 +63,7 @@ export const WebCompanySiteInput = z.object({
   city: z.string().optional().describe('Its town, which narrows the name search ("Rapallo")'),
   country: z.string().length(2).optional().describe('ISO country of the VAT number (default "IT")'),
   limit: z.number().int().min(1).max(5).optional().describe('Candidate sites read at most per search (default 3; up to 3 searches)'),
-  engines: z.string().optional().describe('Search engines for every query (default: "yahoo" for the name, SearXNG\'s for the quoted VAT number)'),
+  engines: z.string().optional().describe('Search engines for every query (default: "yahoo-it" for the name, SearXNG\'s for the quoted VAT number)'),
   formats: z
     .array(z.enum(COMPANY_FORMATS))
     .min(1)

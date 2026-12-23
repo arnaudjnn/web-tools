@@ -77,6 +77,10 @@ lives here is the map, the benchmark that shaped the architecture, and the traps
   (pure to test, like `map.ts`). `SHARED_SITES` (portals, directories, franchise
   networks, social) are never candidates: add a host there when one turns up as a
   false candidate. `web_search` `formats` is Firecrawl's `/search` scrapeOptions.
+  Its searches use engine **`yahoo-it`** (`yahoo.ts`): Yahoo in 3 warm Camoufox sessions
+  on NordVPN's Italian proxy (flat fee), one search per session at a time, Evomi stealth
+  only as fallback. 10/10 searches answered via NordVPN in ~1 s (2026-12-23); the 100-firm
+  run on Evomi cost ~0.4 GB. Plain `yahoo` stays on Evomi (US-flavoured LinkedIn search).
 - `delay` is explicit-only (no hidden 2 s default), 0–60 s. `WebFetchInput.f` is
   `raw|fit` only; `css_selector` implies `fit`. Fetch-shaped `timeout_ms` max is
   90000 = Scrapling `MAX_FETCH_MS` (a vitest asserts they match); above it is a

@@ -65,9 +65,9 @@ describe('tradingName', () => {
 describe('companyQueries', () => {
   it('the name and town on yahoo, then the quoted number, then name + number', () => {
     expect(companyQueries({ name: 'NANI IMMOBILIARE DI NANI CARLO', city: 'PIACENZA', vat: `IT${VAT}` })).toEqual([
-      { query: 'NANI IMMOBILIARE PIACENZA', engines: 'yahoo' },
+      { query: 'NANI IMMOBILIARE PIACENZA', engines: 'yahoo-it' },
       { query: `"${VAT}"`, engines: undefined, vatQuery: VAT },
-      { query: `NANI IMMOBILIARE partita iva ${VAT}`, engines: 'yahoo' },
+      { query: `NANI IMMOBILIARE partita iva ${VAT}`, engines: 'yahoo-it' },
     ]);
   });
   it('without a number only the name; engines override every query', () => {
@@ -139,10 +139,10 @@ describe('findCompanySite', () => {
     });
     expect(r.match!.phoneNumbers).toEqual(['+390185123456']);
     // one search was enough; the portal was never read
-    expect(f.searched).toEqual(['yahoo: AGENZIA IL TIMONE RAPALLO']);
+    expect(f.searched).toEqual(['yahoo-it: AGENZIA IL TIMONE RAPALLO']);
     expect(f.fetched).not.toContain('https://www.idealista.it/');
     expect(r.candidates.map((c) => [c.domain, c.matches])).toEqual([['immobiliaretimone.it', true], ['altro.it', false]]);
-    expect(r.queries).toEqual([{ query: 'AGENZIA IL TIMONE RAPALLO', engines: 'yahoo', results: 3 }]);
+    expect(r.queries).toEqual([{ query: 'AGENZIA IL TIMONE RAPALLO', engines: 'yahoo-it', results: 3 }]);
   });
 
   it('a failed engine is reported and the next query runs', async () => {
@@ -232,5 +232,35 @@ describe('the tools', () => {
       ['https://a.it/', 'A', true, [VAT]],
       ['https://b.it/', 'B', true, [OTHER]],
     ]);
+  });
+});
+
+describe('yahoo-it', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const serp = `<html><head><title>X - Yahoo Search Results</title></head><body><div class="algo"><div class="compTitle"><a href="https://www.timone.it/"><h3>Timone</h3></a></div><div class="compText">agenzia</div></div></body></html>`;
+
+  it('NordVPN first, in a Camoufox session; Evomi (Scrapling stealth) only when it fails', async () => {
+    const seen: string[] = [];
+    fakeSidecars({
+      camoufox: (p, b) => {
+        seen.push(`camoufox ${p} ${b.proxy}`);
+        return { json: { session: b.session, created: true, url: null, results: [{ action: 'goto', ok: true, value: { status: 200 } }, { action: 'eval', ok: true, value: serp }] } };
+      },
+      scrapling: (p) => { seen.push(`scrapling ${p}`); return { status: 500, json: {} }; },
+    });
+    const { searchSearXNG } = await import('../src/searxng.js');
+    expect((await searchSearXNG('x', { engines: 'yahoo-it' })).map((r) => r.url)).toEqual(['https://www.timone.it/']);
+    expect(seen).toEqual(['camoufox /session nordvpn-it']);
+  });
+
+  it('falls back to Evomi when the NordVPN page is not a results page', async () => {
+    const seen: string[] = [];
+    fakeSidecars({
+      camoufox: (p, b) => { seen.push(`camoufox ${b.proxy}`); return { json: { session: b.session, created: true, url: null, results: [{ action: 'goto', ok: true, value: { status: 200 } }, { action: 'eval', ok: true, value: '<html><title>Consent</title></html>' }] } }; },
+      scrapling: (p, b) => { seen.push(`scrapling ${b.mode}`); return { json: { status: 200, url: b.url, html: serp } }; },
+    });
+    const { searchSearXNG } = await import('../src/searxng.js');
+    expect((await searchSearXNG('x', { engines: 'yahoo-it' })).map((r) => r.url)).toEqual(['https://www.timone.it/']);
+    expect(seen).toEqual(['camoufox nordvpn-it', 'scrapling stealth']);
   });
 });

@@ -16,6 +16,7 @@
 // "Experience: X · Location: Y" snippet shape Google used, so consumers that
 // parse employer and location from snippets keep working unchanged.
 import domino from '@mixmark-io/domino';
+import { camoufoxSession } from './camoufox.js';
 import { scraplingFetch } from './scrapling.js';
 
 export type YahooResult = { url: string; title: string; content: string; engine: 'yahoo'; engines: ['yahoo'] };
@@ -83,15 +84,63 @@ export function parseYahooSerp(html: string): YahooResult[] {
   return out;
 }
 
-export async function fetchYahoo(query: string, page = 1): Promise<YahooResult[]> {
-  const res = await scraplingFetch({ url: yahooSearchUrl(query, page), mode: 'stealth', timeoutMs: 40_000, waitMs: 500 });
+/** One results page as HTML: a status and the document. */
+type SerpPage = { status: number; html: string };
+
+/** A real results page is titled "<query> - Yahoo Search Results", empty or not (an empty
+ *  one shows only related searches). A 200 without that title is an interstitial or a
+ *  changed page, not an empty answer. */
+function serpResults(res: SerpPage): YahooResult[] {
   if (res.status !== 200) throw new YahooError(`yahoo: HTTP ${res.status}`);
   const results = parseYahooSerp(res.html);
-  // A real results page is titled "<query> - Yahoo Search Results", empty or
-  // not (an empty one shows only related searches). A 200 without that title
-  // is an interstitial or a changed page, not an empty answer.
   if (results.length === 0 && !/<title>[^<]*Yahoo Search Results/i.test(res.html)) {
     throw new YahooError('yahoo: no result blocks on the page (layout changed or interstitial)');
   }
   return results;
+}
+
+export async function fetchYahoo(query: string, page = 1): Promise<YahooResult[]> {
+  const res = await scraplingFetch({ url: yahooSearchUrl(query, page), mode: 'stealth', timeoutMs: 40_000, waitMs: 500 });
+  return serpResults(res);
+}
+
+// `yahoo-it`: the same page through NordVPN's Italian proxy (a flat-fee datacenter exit),
+// in a few named Camoufox sessions kept warm between searches; Evomi (per GB) only when
+// NordVPN fails. Measured 2026-12-23: 10 of 10 agency searches answered through NordVPN
+// in ~1 s each, with the same first result as on Evomi.
+export const NORD_SESSIONS = 3;
+const busy: Promise<unknown>[] = Array.from({ length: NORD_SESSIONS }, () => Promise.resolve());
+let next = 0;
+
+/** Run `fn` on one of the sessions, one search per session at a time (a session is one page). */
+function onSession<T>(fn: (session: string) => Promise<T>): Promise<T> {
+  const i = next++ % NORD_SESSIONS;
+  const run = busy[i]!.then(() => fn(`yahoo-it-${i}`));
+  busy[i] = run.catch(() => undefined);
+  return run;
+}
+
+export async function fetchYahooNord(url: string): Promise<SerpPage> {
+  return onSession(async (session) => {
+    const r = await camoufoxSession({
+      session,
+      proxy: 'nordvpn-it',
+      timeout_ms: 45_000,
+      steps: [
+        { action: 'goto', url, wait_until: 'domcontentloaded' },
+        { action: 'eval', js: '() => document.documentElement.outerHTML' },
+      ],
+    });
+    const goto = r.results[0], html = r.results[1];
+    if (r.error || !goto?.ok || !html?.ok) throw new YahooError(`yahoo-it: ${r.error ?? goto?.error ?? html?.error ?? 'session failed'}`);
+    return { status: (goto.value as { status?: number })?.status ?? 0, html: String(html.value ?? '') };
+  });
+}
+
+export async function fetchYahooItaly(query: string, page = 1): Promise<YahooResult[]> {
+  try {
+    return serpResults(await fetchYahooNord(yahooSearchUrl(query, page)));
+  } catch {
+    return fetchYahoo(query, page);
+  }
 }

@@ -121,11 +121,11 @@ export function companyQueries(p: CompanyParams): { query: string; engines: stri
   const vat = bareVat(p.vat, p.country);
   const own = (fallback: string | undefined) => p.engines ?? fallback;
   const qs: { query: string; engines: string | undefined; vatQuery?: string }[] = [
-    { query: [trading, p.city].filter(Boolean).join(' '), engines: own('yahoo') },
+    { query: [trading, p.city].filter(Boolean).join(' '), engines: own('yahoo-it') },
   ];
   if (vat) {
     qs.push({ query: `"${vat}"`, engines: own(undefined), vatQuery: vat });
-    qs.push({ query: `${trading} partita iva ${vat}`, engines: own('yahoo') });
+    qs.push({ query: `${trading} partita iva ${vat}`, engines: own('yahoo-it') });
   }
   return qs;
 }

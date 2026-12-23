@@ -273,7 +273,7 @@ privacy legal"`, then `web_crawl` on the first few links with `formats:
 
 A company's own website from its name, **proved by the VAT number the site prints**
 (EU law makes a business print it; the number carries a checksum). One call searches
-the trading name and town (Yahoo), then the quoted VAT number (SearXNG), then name +
+the trading name and town (Yahoo through NordVPN Italy, `yahoo-it`; the per-GB residential exit only when it fails), then the quoted VAT number (SearXNG), then name +
 "partita iva" + number, stopping at the first proof; for each result it reads the
 homepage and up to 3 contact/legal pages (static first, as `formats`). Portals, social
 networks, company directories and franchise networks are never candidates.

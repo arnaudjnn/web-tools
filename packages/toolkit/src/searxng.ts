@@ -1,7 +1,7 @@
 import { Config } from './config.js';
 import { log } from './log.js';
 import type { SearchResult } from './types.js';
-import { fetchYahoo } from './yahoo.js';
+import { fetchYahoo, fetchYahooItaly } from './yahoo.js';
 
 type SearXNGResult = { url: string; title: string; content: string; engine?: string; engines?: string[] };
 
@@ -85,11 +85,14 @@ async function fetchSearXNG(query: string, engines: string | undefined, page = 1
  * only when every engine fails.
  */
 // Engines web-tools serves with its own code rather than through SearXNG.
-// `yahoo` is a stealth-browser fetch on the residential exit (see yahoo.ts).
-const OWN_ENGINES = new Set(['yahoo']);
+// `yahoo` is a stealth-browser fetch on the residential exit; `yahoo-it` the same page
+// through NordVPN's Italian proxy, Evomi only as its fallback (see yahoo.ts).
+const OWN_ENGINES = new Set(['yahoo', 'yahoo-it']);
 
 function fetchEngine(query: string, engine: string, page: number): Promise<SearXNGResult[]> {
-  return engine === 'yahoo' ? fetchYahoo(query, page) : fetchSearXNG(query, engine, page);
+  if (engine === 'yahoo') return fetchYahoo(query, page);
+  if (engine === 'yahoo-it') return fetchYahooItaly(query, page);
+  return fetchSearXNG(query, engine, page);
 }
 
 async function fetchEachEngine(query: string, engines: string[], page = 1): Promise<SearXNGResult[]> {
