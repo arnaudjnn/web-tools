@@ -5,13 +5,18 @@
 //
 // Deterministic on purpose, with no LLM: Firecrawl's LLM `/extract` was retired
 // in December 2026, and a VAT number carries its own checksum, so a pattern is
-// exact where a model can invent a digit. EU law (e-commerce directive art. 5)
+// exact where a model can invent a digit. The rules are maintained libraries, not
+// ours: phone numbers are Google's libphonenumber (libphonenumber-js, full
+// metadata), VAT checksums are python-stdnum's (the `stdnum` port, every EU
+// country). What is ours is only finding the candidates in a page's text. EU law (e-commerce directive art. 5)
 // makes a business print its VAT number on its site, which is why `vatNumbers`
 // answers "who runs this site" reliably.
 //
 // Pure, synchronous, no network: input is the HTML the fetcher returned.
 
 import domino from '@mixmark-io/domino';
+import { findPhoneNumbersInText, isSupportedCountry, parsePhoneNumberFromString, type CountryCode } from 'libphonenumber-js/max';
+import { euVat, validateVat } from 'stdnum';
 
 export const FORMATS = ['markdown', 'links', 'emails', 'phoneNumbers', 'vatNumbers'] as const;
 export type Format = (typeof FORMATS)[number];
@@ -48,8 +53,9 @@ export function extractFormats(html: string, url: string, formats: readonly Form
   const text = textOf(doc.documentElement);
   if (want.has('links')) out.links = pageLinks(hrefs, base);
   if (want.has('emails')) out.emails = emailsIn(doc, hrefs, text, textOf(doc.documentElement, true));
-  if (want.has('phoneNumbers')) out.phoneNumbers = phoneNumbersIn(hrefs, text);
-  if (want.has('vatNumbers')) out.vatNumbers = vatNumbersIn(text);
+  const vat = want.has('vatNumbers') || want.has('phoneNumbers') ? vatNumbersIn(text) : [];
+  if (want.has('phoneNumbers')) out.phoneNumbers = phoneNumbersIn(hrefs, text, pageCountry(doc, url, vat), vat.map((v) => v.number));
+  if (want.has('vatNumbers')) out.vatNumbers = vat;
   return out;
 }
 
@@ -169,124 +175,73 @@ export function emailsIn(doc: Document, hrefs: string[], text: string, spaced = 
 
 // ── phone numbers ────────────────────────────────────────────────────
 
-// A bare run of digits is as likely a VAT number, a postcode or a price, so a
-// printed number counts only when it is international (+CC) or labelled.
-const PHONE_LABEL =
-  /\b(?:tel(?:efono|ephone)?|phone|ph|cell(?:ulare)?|mobile?|cel|whatsapp|fax|t|m)\b\.?[ ]*[:.]?\s*((?:\+|00)?\d[\d ./()-]{5,20}\d)/gi;
-const PHONE_INTL = /(?<![\w+])((?:\+|00)[1-9]\d{0,2}[ ./-]?(?:\(?\d{1,5}\)?[ ./-]?){1,5}\d{2,})/g;
+const LANG_COUNTRY: Record<string, CountryCode> = { it: 'IT', de: 'DE', fr: 'FR', es: 'ES', nl: 'NL', pt: 'PT', pl: 'PL', el: 'GR', da: 'DK', sv: 'SE', fi: 'FI', cs: 'CZ', sk: 'SK', sl: 'SI', hr: 'HR', ro: 'RO', hu: 'HU', bg: 'BG' };
 
-/** Digits only, a leading + kept ("00" read as "+"); 6–15 digits as E.164 allows. */
-export function normalizePhone(raw: string): string | null {
-  const t = raw.trim();
-  const plus = /^(?:\+|00)/.test(t);
-  let digits = t.replace(/\D/g, '');
-  if (t.startsWith('00')) digits = digits.slice(2);
-  if (digits.length < 6 || digits.length > 15) return null;
-  return plus ? `+${digits}` : digits;
+/**
+ * Where a number printed without +CC is from: <html lang="it-IT">'s region, else
+ * its language, else the host's country TLD, else the country of the page's own VAT
+ * number. None of them: only international numbers are read.
+ */
+export function pageCountry(doc: Document, url: string, vat: VatNumber[]): CountryCode | undefined {
+  const lang = (doc.documentElement?.getAttribute('lang') ?? '').toLowerCase();
+  const region = /^[a-z]{2}[-_]([a-z]{2})$/.exec(lang)?.[1]?.toUpperCase();
+  const tld = (() => {
+    try {
+      return new URL(url).hostname.split('.').pop()!.toUpperCase();
+    } catch {
+      return '';
+    }
+  })();
+  const fromVat = vat[0]?.country === 'EL' ? 'GR' : vat[0]?.country;
+  for (const c of [region, LANG_COUNTRY[lang.slice(0, 2)], tld === 'UK' ? 'GB' : tld, fromVat]) {
+    if (c && isSupportedCountry(c)) return c as CountryCode;
+  }
+  return undefined;
 }
 
-/** tel: links, international numbers, and labelled numbers in the text. */
-export function phoneNumbersIn(hrefs: string[], text: string): string[] {
-  const found: string[] = [];
+/**
+ * tel: links and the numbers printed in the text, as E.164 ("+39035461515").
+ * libphonenumber finds them and keeps only numbers valid for their country's
+ * plan ("00652940164" is not a phone, whatever its "00" suggests). A plan cannot
+ * refuse everything: an Italian P.IVA starting 0 is a valid-looking landline
+ * ("07130860484" = 071 Ancona), so a number the page prints as its VAT number
+ * (`notThese`) is never a phone.
+ */
+export function phoneNumbersIn(hrefs: string[], text: string, country?: CountryCode, notThese: string[] = []): string[] {
+  const vatDigits = new Set(notThese.map((n) => n.replace(/\D/g, '')).filter((n) => n.length >= 8));
+  const out: string[] = [];
   for (const h of hrefs) {
-    if (/^(?:tel|callto):/i.test(h)) {
-      let v = h.replace(/^(?:tel|callto):/i, '');
-      try {
-        v = decodeURIComponent(v);
-      } catch {
-        /* keep */
-      }
-      found.push(v);
+    if (!/^(?:tel|callto):/i.test(h)) continue;
+    let v = h.replace(/^(?:tel|callto):/i, '');
+    try {
+      v = decodeURIComponent(v);
+    } catch {
+      /* keep */
+    }
+    const p = parsePhoneNumberFromString(v.replace(/^00/, '+'), country);
+    if (p?.isValid()) out.push(p.number);
+  }
+  for (const line of text.split('\n')) {
+    for (const m of findPhoneNumbersInText(line, country)) {
+      const printed = line.slice(m.startsAt, m.endsAt).replace(/\D/g, '');
+      if (m.number.isValid() && ![...vatDigits].some((v) => printed.endsWith(v))) out.push(m.number.number);
     }
   }
-  for (const m of text.matchAll(PHONE_LABEL)) found.push(m[1]!);
-  for (const m of text.matchAll(PHONE_INTL)) found.push(m[1]!);
-  return [...new Set(found.map(normalizePhone).filter((p): p is string => !!p))];
+  return [...new Set(out)];
 }
 
 // ── VAT numbers ──────────────────────────────────────────────────────
 
-type Rule = { country: string; re: RegExp; valid: (n: string) => boolean };
-const d = (s: string) => s.split('').map(Number);
+// Every EU VAT prefix stdnum checks; Greece prints EL.
+const PREFIXES = [...Object.keys(euVat).filter((c) => c !== 'GR'), 'EL'];
+const PREFIXED = new RegExp(`\\b(${PREFIXES.join('|')})[ ]?([0-9A-Z](?:[ .-]?[0-9A-Z]){7,13})(?![0-9A-Za-z])`, 'g');
 
-/** IT: partita IVA, 11 digits, Luhn-like check digit. */
-export function validIT(n: string): boolean {
-  if (!/^\d{11}$/.test(n) || /^0{7}/.test(n)) return false;
-  let t = 0;
-  d(n).slice(0, 10).forEach((x, i) => {
-    t += i % 2 ? (x * 2 > 9 ? x * 2 - 9 : x * 2) : x;
-  });
-  return (10 - (t % 10)) % 10 === Number(n[10]);
-}
-/** DE: USt-IdNr, 9 digits, ISO 7064 MOD 11,10. */
-export function validDE(n: string): boolean {
-  if (!/^[1-9]\d{8}$/.test(n)) return false;
-  let p = 10;
-  for (const x of d(n).slice(0, 8)) {
-    let s = (x + p) % 10;
-    if (s === 0) s = 10;
-    p = (2 * s) % 11;
-  }
-  return (11 - p) % 10 === Number(n[8]);
-}
-/** FR: 2-char key + SIREN; a numeric key is (12 + 3·(SIREN mod 97)) mod 97. */
-export function validFR(n: string): boolean {
-  const m = /^([0-9A-HJ-NP-Z]{2})(\d{9})$/.exec(n);
-  if (!m) return false;
-  if (!/^\d\d$/.test(m[1]!)) return true; // alphanumeric keys have no public check
-  return Number(m[1]) === (12 + 3 * (Number(m[2]) % 97)) % 97;
-}
-/** BE: 10 digits starting 0 or 1, the last two = 97 − (first eight mod 97). */
-export function validBE(n: string): boolean {
-  if (!/^[01]\d{9}$/.test(n)) return false;
-  return 97 - (Number(n.slice(0, 8)) % 97) === Number(n.slice(8));
-}
-/** NL: 9 digits + B + 2; the old mod-11 check or the sole-trader mod-97 one. */
-export function validNL(n: string): boolean {
-  const m = /^(\d{9})B(\d{2})$/.exec(n);
-  if (!m) return false;
-  const x = d(m[1]!);
-  const s = x.slice(0, 8).reduce((a, v, i) => a + v * (9 - i), 0) - x[8]!;
-  if (s % 11 === 0) return true;
-  const num = `NL${n}`.replace(/[A-Z]/g, (c) => String(c.charCodeAt(0) - 55));
-  let r = 0;
-  for (const c of num) r = (r * 10 + Number(c)) % 97;
-  return r === 1;
-}
-/** AT: U + 8 digits. */
-export function validAT(n: string): boolean {
-  const m = /^U(\d{8})$/.exec(n);
-  if (!m) return false;
-  const x = d(m[1]!);
-  let s = 0;
-  for (let i = 0; i < 7; i++) {
-    const v = i % 2 ? x[i]! * 2 : x[i]!;
-    s += i % 2 ? Math.floor(v / 10) + (v % 10) : v;
-  }
-  return (10 - ((s + 4) % 10)) % 10 === x[7];
-}
-/** PT: NIF, 9 digits, mod 11. */
-export function validPT(n: string): boolean {
-  if (!/^\d{9}$/.test(n)) return false;
-  const x = d(n);
-  const c = 11 - (x.slice(0, 8).reduce((a, v, i) => a + v * (9 - i), 0) % 11);
-  return (c >= 10 ? 0 : c) === x[8];
+/** python-stdnum's check for one country's VAT number (prefix excluded). */
+export function validVat(country: string, number: string): boolean {
+  const c = country === 'EL' ? 'GR' : country;
+  return validateVat(c, number).isValid === true;
 }
 
-// A digit group may be printed with single spaces or dots inside it ("IT 012 345 678 97").
-const g = (n: number) => `\\d(?:[ .]?\\d){${n - 1}}`;
-const RULES: Rule[] = [
-  { country: 'IT', re: new RegExp(`\\bIT[ ]?(${g(11)})(?!\\d)`, 'g'), valid: validIT },
-  { country: 'DE', re: new RegExp(`\\bDE[ ]?(${g(9)})(?!\\d)`, 'g'), valid: validDE },
-  { country: 'FR', re: new RegExp(`\\bFR[ ]?([0-9A-HJ-NP-Z]{2}[ ]?${g(9)})(?!\\d)`, 'g'), valid: validFR },
-  { country: 'BE', re: new RegExp(`\\bBE[ ]?(${g(10)})(?!\\d)`, 'g'), valid: validBE },
-  { country: 'NL', re: new RegExp(`\\bNL[ ]?(${g(9)}[ ]?B[ ]?\\d\\d)(?!\\d)`, 'g'), valid: validNL },
-  { country: 'AT', re: /\bATU[ ]?(\d{8})(?!\d)/g, valid: (n) => validAT(`U${n}`) },
-  { country: 'PT', re: new RegExp(`\\bPT[ ]?(${g(9)})(?!\\d)`, 'g'), valid: validPT },
-];
-// An unprefixed number counts only after a label, and only as Italian: Italian
-// sites print the partita IVA bare ("P.IVA 01234567897"); elsewhere the prefix
-// is the norm. "C.F." is there because a company's codice fiscale IS its P.IVA.
 // The label may be followed by other words before the number ("P.IVA - C.F e n° iscr.
 // Reg. Imprese di Ferrara 01684230384"); the checksum, not the gap, keeps it honest.
 const IT_LABEL =
@@ -296,16 +251,31 @@ function around(text: string, at: number, len: number): string {
   return text.slice(Math.max(0, at - 40), at + len + 40).replace(/\s+/g, ' ').trim();
 }
 
-/** Checksum-valid VAT numbers printed on the page, prefixed or after an Italian label. */
+/**
+ * Checksum-valid VAT numbers printed on the page: any EU country's with its
+ * prefix ("DE136695976", "ATU13585627", "EL094259216"), and a bare 11-digit
+ * number after an Italian label, which Italian sites print without the prefix.
+ */
 export function vatNumbersIn(text: string): VatNumber[] {
   const out = new Map<string, VatNumber>();
-  const add = (country: string, raw: string, at: number, len: number, valid: (n: string) => boolean) => {
-    const number = raw.replace(/[ .]/g, '');
-    if (!valid(number)) return;
-    const value = `${country}${country === 'AT' ? `U${number}` : number}`;
-    if (!out.has(value)) out.set(value, { value, country, number: country === 'AT' ? `U${number}` : number, context: around(text, at, len) });
+  const add = (country: string, number: string, at: number, len: number) => {
+    const value = `${country}${number}`;
+    if (!out.has(value)) out.set(value, { value, country, number, context: around(text, at, len) });
   };
-  for (const r of RULES) for (const m of text.matchAll(r.re)) add(r.country, m[1]!, m.index!, m[0].length, r.valid);
-  for (const m of text.matchAll(IT_LABEL)) add('IT', m[1]!, m.index!, m[0].length, validIT);
+  for (const m of text.matchAll(PREFIXED)) {
+    const country = m[1]!;
+    const body = m[2]!.replace(/[ .-]/g, '');
+    // The pattern may run into the next token; the longest prefix that checks out is the number.
+    for (let n = body.length; n >= 8; n--) {
+      if (validVat(country, body.slice(0, n))) {
+        add(country, body.slice(0, n), m.index!, m[0].length);
+        break;
+      }
+    }
+  }
+  for (const m of text.matchAll(IT_LABEL)) {
+    const number = m[1]!.replace(/[ .]/g, '');
+    if (validVat('IT', number)) add('IT', number, m.index!, m[0].length);
+  }
   return [...out.values()];
 }

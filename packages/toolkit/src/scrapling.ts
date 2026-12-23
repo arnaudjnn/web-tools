@@ -115,6 +115,24 @@ export function scraplingRaw(params: {
   }, timeoutMs);
 }
 
+/** web_map's sitemap half: robots.txt + sitemaps read by the sidecar with Scrapling's parser. */
+export type ScraplingSitemapResult = { urls: string[]; sitemaps_read: number; truncated: boolean };
+
+export function scraplingSitemap(params: {
+  url: string;
+  maxSitemaps?: number;
+  limit?: number;
+  timeoutMs?: number;
+}): Promise<ScraplingSitemapResult> {
+  const timeoutMs = params.timeoutMs ?? 30_000;
+  return post<ScraplingSitemapResult>('/sitemap', {
+    url: params.url,
+    ...(params.maxSitemaps ? { max_sitemaps: params.maxSitemaps } : {}),
+    ...(params.limit ? { limit: params.limit } : {}),
+    timeout_ms: timeoutMs,
+  }, timeoutMs);
+}
+
 /**
  * Render HTML to markdown (strip+sanitize, convert, absolutise links).
  * `filter: 'fit'` scopes to <body>; `'raw'` takes the whole document.

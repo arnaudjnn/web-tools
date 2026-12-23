@@ -1,41 +1,27 @@
 // The deterministic formats. The footers below are what real Italian agency
 // sites print (2026-12-23 sample of 292 sites), reduced to the line that matters.
 import { describe, expect, it } from 'vitest';
-import {
-  decodeCfEmail,
-  extractFormats,
-  normalizePhone,
-  validAT,
-  validBE,
-  validDE,
-  validFR,
-  validIT,
-  validNL,
-  validPT,
-  vatNumbersIn,
-} from '../src/extract.js';
+import { decodeCfEmail, extractFormats, phoneNumbersIn, validVat, vatNumbersIn } from '../src/extract.js';
 
 const page = (body: string) => `<html><head><title>t</title></head><body>${body}</body></html>`;
 const vats = (body: string) => extractFormats(page(body), 'https://x.it/', ['vatNumbers']).vatNumbers!.map((v) => v.value);
 
-describe('checksums', () => {
-  it('accept published numbers and refuse a digit off', () => {
-    expect(['07130860484', '00743110157'].every(validIT)).toBe(true);
-    expect(validIT('07130860485')).toBe(false);
-    expect(validIT('00000000000')).toBe(false);
-    expect(['136695976', '811569869'].every(validDE)).toBe(true);
-    expect(validDE('136695977')).toBe(false);
-    expect(['40303265045', '83404833048'].every(validFR)).toBe(true);
-    expect(validFR('41303265045')).toBe(false);
-    expect(validFR('A1303265045')).toBe(true); // alphanumeric key: format only
-    expect(['0403019261', '0417497106'].every(validBE)).toBe(true);
-    expect(validBE('0403019262')).toBe(false);
-    expect(['004495445B01', '820646660B01'].every(validNL)).toBe(true);
-    expect(validNL('004495446B01')).toBe(false);
-    expect(['U13585627', 'U33864707'].every(validAT)).toBe(true);
-    expect(validAT('U13585628')).toBe(false);
-    expect(['501964843', '500697256'].every(validPT)).toBe(true);
-    expect(validPT('501964844')).toBe(false);
+describe('checksums (python-stdnum)', () => {
+  it.each([
+    ['IT', '07130860484', '07130860485'],
+    ['IT', '00743110157', '00000000000'],
+    ['DE', '136695976', '136695977'],
+    ['FR', '40303265045', '41303265045'],
+    ['BE', '0403019261', '0403019262'],
+    ['NL', '004495445B01', '004495446B01'],
+    ['AT', 'U13585627', 'U13585628'],
+    ['PT', '501964843', '501964844'],
+    ['ES', 'B12345674', 'B12345675'],
+    ['PL', '5260250274', '5260250275'],
+    ['EL', '094259216', '094259217'],
+  ])('%s accepts %s and refuses %s', (country, good, bad) => {
+    expect(validVat(country, good)).toBe(true);
+    expect(validVat(country, bad)).toBe(false);
   });
 });
 
@@ -65,11 +51,15 @@ describe('vatNumbers', () => {
     expect(vats('<p>Tel. 0577 998907</p>')).toEqual([]);
   });
 
-  it('other countries need their prefix', () => {
+  it('other countries need their prefix, and the number ends where its checksum does', () => {
     expect(vats('<p>USt-IdNr.: DE136695976</p><p>TVA FR40303265045</p><p>BTW NL004495445B01</p>')).toEqual([
       'DE136695976', 'FR40303265045', 'NL004495445B01',
     ]);
-    expect(vats('<p>ATU13585627 · BE 0403.019.261 · PT501964843</p>')).toEqual(['BE0403019261', 'ATU13585627', 'PT501964843']);
+    expect(vats('<p>ATU13585627 · BE 0403.019.261 · PT501964843 · ESB12345674 · EL094259216</p>').sort()).toEqual(
+      ['ATU13585627', 'BE0403019261', 'EL094259216', 'ESB12345674', 'PT501964843'],
+    );
+    expect(vats('<p>VAT DE136695976 Registergericht</p>')).toEqual(['DE136695976']);
+    expect(vats('<p>DEUTSCHLAND 12345</p>')).toEqual([]);
   });
 
   it('keeps every number with the text around it, so a web designer\'s can be told apart', () => {
@@ -116,23 +106,30 @@ describe('emails', () => {
   });
 });
 
-describe('phoneNumbers', () => {
-  const phones = (body: string) => extractFormats(page(body), 'https://x.it/', ['phoneNumbers']).phoneNumbers;
+describe('phoneNumbers (libphonenumber)', () => {
+  const phones = (body: string, url = 'https://x.it/') => extractFormats(page(body), url, ['phoneNumbers']).phoneNumbers;
 
-  it('reads tel: links, international numbers and labelled numbers', () => {
-    expect(phones('<a href="tel:+39%20051%20123456">chiama</a><p>Tel. 0577 998907 · Cell: 347 1234567 · +39 02 1234 5678</p>')).toEqual([
-      '+39051123456', '0577998907', '3471234567', '+390212345678',
+  it('reads tel: links and printed numbers, as E.164', () => {
+    expect(phones('<a href="tel:051%20123456">chiama</a><p>Tel. 0577 998907 · Cell: 347 1234567 · +39 02 1234 5678</p>')).toEqual([
+      '+39051123456', '+390577998907', '+393471234567', '+390212345678',
     ]);
   });
 
-  it('a bare number with no label is not a phone (it may be a VAT number or a price)', () => {
-    expect(phones('<p>P.IVA 07130860484 — € 250000</p>')).toEqual([]);
+  it('a VAT number or a codice fiscale is not a phone, whatever its "00" suggests', () => {
+    expect(phones('<p>P.IVA: IT00652940164 - C.F: 00652940164. € 250000</p>')).toEqual([]);
+    // 07130860484 is also a valid-looking Ancona landline (071): the page says it is a P.IVA.
+    expect(phones('<p>Tel. 0577 998907 · P.IVA 07130860484</p>')).toEqual(['+390577998907']);
   });
 
-  it('normalises 00 to + and refuses what E.164 cannot be', () => {
-    expect(normalizePhone('0039 06 1234567')).toBe('+39061234567');
-    expect(normalizePhone('12345')).toBeNull();
-    expect(normalizePhone('+1234567890123456')).toBeNull();
+  it('a national number needs the page\'s country: html lang, else the TLD, else its VAT number', () => {
+    expect(phones('<p>Tel. 035 461515</p>', 'https://agenzia.com/')).toEqual([]);
+    expect(extractFormats(`<html lang="it-IT"><body><p>Tel. 035 461515</p></body></html>`, 'https://agenzia.com/', ['phoneNumbers']).phoneNumbers).toEqual(['+39035461515']);
+    expect(phones('<p>Tel. 035 461515 · P.IVA 00652940164</p>', 'https://agenzia.com/')).toEqual(['+39035461515']);
+    expect(phones('<p>+49 30 901820</p>', 'https://agenzia.com/')).toEqual(['+4930901820']);
+  });
+
+  it('never reads across a block boundary', () => {
+    expect(phoneNumbersIn([], '035\n461515', 'IT')).toEqual([]);
   });
 });
 

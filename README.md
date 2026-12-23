@@ -133,16 +133,22 @@ instead: `{ url, final_url?, status_code, success, mode, markdown?, links?,
 emails?, phoneNumbers?, vatNumbers? }`.
 
 The formats besides markdown are read off the HTML by fixed rules, with no LLM
-(`packages/toolkit/src/extract.ts`):
+(`packages/toolkit/src/extract.ts`). The rules are maintained libraries:
+Google's libphonenumber ([libphonenumber-js](https://www.npmjs.com/package/libphonenumber-js),
+full metadata) for phones, [python-stdnum](https://arthurdejong.org/python-stdnum/)'s
+checksums ([`stdnum`](https://www.npmjs.com/package/stdnum)) for VAT numbers;
+what is ours is finding the candidates in the text.
 
 - `links`: absolute http(s) links, fragment dropped, once each.
 - `emails`: `mailto:` links, Cloudflare-protected addresses (`data-cfemail`),
   and addresses in the text.
-- `phoneNumbers`: `tel:` links, international numbers (`+CC…`), and numbers
-  after a label (Tel., Cell., Phone, Fax…). A bare run of digits is not taken:
-  it is as likely a VAT number or a price.
-- `vatNumbers`: EU VAT numbers whose checksum holds, for IT, DE, FR, BE, NL, AT
-  and PT, as `{ value, country, number, context }`. A prefixed number counts
+- `phoneNumbers`: `tel:` links and printed numbers valid for their country's
+  numbering plan, as E.164. A number without `+CC` is read in the page's country
+  (`<html lang>`, else the TLD, else the page's own VAT number); a number the page
+  prints as its VAT number is never a phone (an Italian P.IVA starting 0 looks
+  like a landline).
+- `vatNumbers`: VAT numbers of every EU country (Greece as `EL`) whose checksum
+  holds, as `{ value, country, number, context }`. A prefixed number counts
   anywhere; a bare 11-digit number counts as Italian only after a label such as
   "P.IVA", "P.I.", "C.F." or "VAT". `context` is the text around it, so a caller
   can tell the site owner's number from the web designer's. EU law requires a
@@ -238,8 +244,10 @@ come back the same way.
 ### `web_map`
 
 List the URLs a site exposes, as Firecrawl's `/map`: the sitemaps (from
-`robots.txt`, else `/sitemap.xml`; indexes followed, at most 10 files read) and
-the homepage's links, deduplicated.
+`robots.txt`, else `/sitemap.xml`; indexes and gzipped files followed, at most
+10 files read) and the homepage's links, deduplicated. The sitemaps are read by
+the Scrapling sidecar's `/sitemap` with Scrapling's own `SitemapSpider` parsing
+and protego for robots.txt, concurrently and off the browser slot.
 
 | Parameter                 | Type              | Description                                                        |
 | ------------------------- | ----------------- | ------------------------------------------------------------------ |
@@ -251,8 +259,7 @@ the homepage's links, deduplicated.
 | `limit`                   | number (optional) | Max links (default and max 5000)                                    |
 
 Returns `{ url, links: [{ url, title? }], sources: { sitemaps, homepage }, warning? }`.
-Sitemaps are read as plain text on the host's egress (Italian sites through the
-Italian exit); the homepage through the same fetcher as `web_fetch`.
+The homepage is read through the same fetcher as `web_fetch`.
 
 A domain's contact details in two calls: `web_map` with `search: "contact
 privacy legal"`, then `web_crawl` on the first few links with `formats:

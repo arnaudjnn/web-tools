@@ -5,6 +5,7 @@ POST /fetch      { url, mode?, network_idle?, timeout_ms?, disable_resources?, w
              → { status, url, html, size, mode, escalated }
 POST /markdown   { html, url, filter?, css_selector? }   → { markdown }   (no browser)
 POST /raw        { url, mode?, timeout_ms? } → { status, url, body, size, mode } (no browser)
+POST /sitemap    { url, max_sitemaps?, limit?, timeout_ms? } → { urls, sitemaps_read, truncated } (no browser)
 POST /screenshot { url, mode?, full_page?, wait_ms?, timeout_ms? }        → { status, url, b64 }
 POST /pdf        { url, html?, wait_ms?, timeout_ms?, format?, landscape? } → { status, url, b64 }
 POST /eval       { url, scripts, mode?, wait_ms?, timeout_ms? }           → { status, url, results }
@@ -738,6 +739,143 @@ async def raw(req: RawRequest):
         log.exception("raw failed url=%s mode=%s", req.url, mode.value)
         raise HTTPException(status_code=502, detail=f"[{mode.value}] {e}")
     return RawResponse(**data, mode=mode.value)
+
+
+# ── Sitemaps: /sitemap ───────────────────────────────────────────────
+#
+# web_map's sitemap half (Firecrawl's /map). The parsing is Scrapling's own
+# SitemapSpider (lxml, gzip with its 64 MiB bomb cap, <sitemapindex> vs
+# <urlset>) and the robots.txt reading is protego, Scrapling's dependency —
+# borrowed method by method, because a whole Spider engine for one site's
+# sitemaps is a crawl framework to answer a lookup.
+#
+# Unlike /raw this does NOT take the mode's slot: a sitemap GET is plain HTTP on
+# the direct exit, and queueing it behind a 60 s browser render on the same slot
+# is what made web_map time out when the toolkit read sitemaps through /raw. The
+# children of an index are fetched SITEMAP_CONCURRENCY at a time under one deadline.
+
+SITEMAP_CONCURRENCY = 4
+
+
+class SitemapRequest(BaseModel):
+    url: str = Field(..., description="The site's root URL")
+    max_sitemaps: int = Field(10, ge=1, le=50, description="Sitemap files read at most")
+    limit: int = Field(5000, ge=1, le=5000, description="URLs returned at most")
+    timeout_ms: int = Field(30_000, ge=1_000, le=MAX_FETCH_MS, description="Deadline for the whole read")
+
+
+class SitemapResponse(BaseModel):
+    urls: list[str]
+    sitemaps_read: int
+    truncated: bool = Field(..., description="Stopped at max_sitemaps, limit or the deadline with sitemaps left")
+
+
+def _scrapling_sitemap_parser():
+    """Scrapling's SitemapSpider parsing, bound to a plain object (no crawl engine)."""
+    from scrapling.spiders.templates.sitemap import SitemapSpider
+
+    class _Parser:
+        sitemap_alternate_links = False
+        logger = log
+        _get_type = staticmethod(SitemapSpider._get_type)
+        _extract_urls = SitemapSpider._extract_urls
+        _sm_body = SitemapSpider._sm_body
+
+    p = _Parser()
+    return lambda body, content_type: p._sm_body(body, content_type)
+
+
+def _protego_sitemaps(text: str) -> list[str]:
+    from protego import Protego
+
+    try:
+        return list(Protego.parse(text).sitemaps)
+    except Exception:  # noqa: BLE001 - a broken robots.txt names no sitemap
+        return []
+
+
+async def read_sitemaps(
+    root: str,
+    get: Callable[[str], Any],
+    parse_robots: Callable[[str], list[str]],
+    parse_sitemap: Callable[[bytes, str | None], Any],
+    max_sitemaps: int,
+    limit: int,
+    deadline: float,
+) -> dict:
+    """robots.txt's Sitemap lines, else /sitemap.xml and /sitemap_index.xml; indexes
+    followed breadth-first. `get(url)` → (status, body bytes, content-type)."""
+    base = root if root.endswith("/") else root + "/"
+    queue: list[str] = []
+    try:
+        status, body, _ = await get(urljoin(base, "robots.txt"))
+        if status < 400:
+            queue = parse_robots(body.decode("utf-8", "replace"))
+    except Exception as e:  # noqa: BLE001
+        log.info("sitemap: robots.txt of %s: %s", base, e)
+    if not queue:
+        queue = [urljoin(base, "sitemap.xml"), urljoin(base, "sitemap_index.xml")]
+
+    seen: set[str] = set()
+    urls: dict[str, None] = {}
+    read = 0
+
+    async def one(sm: str):
+        try:
+            status, body, ctype = await get(sm)
+            return parse_sitemap(body, ctype) if status < 400 else None
+        except Exception as e:  # noqa: BLE001
+            log.info("sitemap: %s: %s", sm, e)
+            return None
+
+    while queue and read < max_sitemaps and len(urls) < limit and time.monotonic() < deadline:
+        batch: list[str] = []
+        while queue and len(batch) < min(SITEMAP_CONCURRENCY, max_sitemaps - read):
+            sm = queue.pop(0)
+            if sm not in seen:
+                seen.add(sm)
+                batch.append(sm)
+        if not batch:
+            continue
+        remaining = deadline - time.monotonic()
+        try:
+            results = await asyncio.wait_for(asyncio.gather(*(one(sm) for sm in batch)), timeout=max(remaining, 0.1))
+        except asyncio.TimeoutError:
+            queue[:0] = batch
+            break
+        for r in results:
+            if r is None or not (r.urls or r.sitemaps):
+                continue
+            read += 1
+            queue.extend(r.sitemaps)
+            for u in r.urls:
+                urls.setdefault(u, None)
+    truncated = bool([q for q in queue if q not in seen]) or len(urls) > limit
+    return {"urls": list(urls)[:limit], "sitemaps_read": read, "truncated": truncated}
+
+
+@app.post("/sitemap", response_model=SitemapResponse)
+async def sitemap(req: SitemapRequest):
+    parts = urlsplit(req.url if "://" in req.url else f"https://{req.url}")
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise HTTPException(status_code=422, detail="url must be an http(s) site")
+    root = f"{parts.scheme}://{parts.netloc}/"
+    deadline = time.monotonic() + req.timeout_ms / 1000
+    try:
+        parse_sitemap = _scrapling_sitemap_parser()
+    except ModuleNotFoundError as e:
+        raise HTTPException(status_code=500, detail=f"sitemap dependency missing: {e}")
+    async with httpx.AsyncClient(
+        follow_redirects=True, timeout=min(15.0, req.timeout_ms / 1000), headers={"User-Agent": _RAW_UA}
+    ) as client:
+
+        async def get(url: str):
+            r = await client.get(url)
+            return r.status_code, r.content, r.headers.get("content-type")
+
+        return SitemapResponse(
+            **await read_sitemaps(root, get, _protego_sitemaps, parse_sitemap, req.max_sitemaps, req.limit, deadline)
+        )
 
 
 # ── Capture through page_action: screenshot / pdf / eval ────────────

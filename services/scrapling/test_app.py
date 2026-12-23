@@ -160,3 +160,61 @@ class RedactTest(unittest.TestCase):
         self.assertNotIn("s3cret", redact(line))
         self.assertIn("'password': '***'", redact(line))
         self.assertEqual(redact("via http://u1:s3cret@p.example:1000/"), "via http://u1:***@p.example:1000/")
+
+
+class ReadSitemaps(unittest.TestCase):
+    """web_map's sitemap half, with the fetch and Scrapling's parsers faked."""
+
+    class R:
+        def __init__(self, urls=(), sitemaps=()):
+            self.urls, self.sitemaps = list(urls), list(sitemaps)
+
+    def run_read(self, pages, robots=None, max_sitemaps=10, limit=5000, deadline_s=30):
+        asked = []
+
+        async def get(url):
+            asked.append(url)
+            if url.endswith("/robots.txt"):
+                return (200, (robots or "").encode(), "text/plain") if robots is not None else (404, b"", None)
+            return (200, url.encode(), "application/xml") if url in pages else (404, b"", None)
+
+        def parse(body, ctype):
+            return pages[body.decode()]
+
+        def robots_parse(text):
+            return [l.split(":", 1)[1].strip() for l in text.splitlines() if l.lower().startswith("sitemap:")]
+
+        import asyncio
+
+        out = asyncio.run(app.read_sitemaps("https://a.it", get, robots_parse, parse, max_sitemaps, limit, time.monotonic() + deadline_s))
+        return out, asked
+
+    def test_robots_index_and_children(self):
+        out, asked = self.run_read(
+            {
+                "https://a.it/idx.xml": self.R(sitemaps=["https://a.it/p.xml", "https://a.it/q.xml.gz"]),
+                "https://a.it/p.xml": self.R(urls=["https://a.it/", "https://a.it/contatti"]),
+                "https://a.it/q.xml.gz": self.R(urls=["https://a.it/contatti", "https://a.it/privacy"]),
+            },
+            robots="User-agent: *\nSitemap: https://a.it/idx.xml",
+        )
+        self.assertEqual(out, {"urls": ["https://a.it/", "https://a.it/contatti", "https://a.it/privacy"], "sitemaps_read": 3, "truncated": False})
+        self.assertEqual(asked[0], "https://a.it/robots.txt")
+
+    def test_default_locations_without_robots(self):
+        out, asked = self.run_read({"https://a.it/sitemap_index.xml": self.R(urls=["https://a.it/x"])})
+        self.assertEqual(out["urls"], ["https://a.it/x"])
+        self.assertEqual(asked[1:], ["https://a.it/sitemap.xml", "https://a.it/sitemap_index.xml"])
+
+    def test_caps_report_truncated(self):
+        pages = {"https://a.it/idx.xml": self.R(sitemaps=[f"https://a.it/s{i}.xml" for i in range(8)])}
+        pages.update({f"https://a.it/s{i}.xml": self.R(urls=[f"https://a.it/p{i}"]) for i in range(8)})
+        out, _ = self.run_read(pages, robots="Sitemap: https://a.it/idx.xml", max_sitemaps=3)
+        self.assertEqual(out["sitemaps_read"], 3)
+        self.assertTrue(out["truncated"])
+        out, _ = self.run_read(pages, robots="Sitemap: https://a.it/idx.xml", limit=2)
+        self.assertEqual(len(out["urls"]), 2)
+
+    def test_an_empty_or_broken_sitemap_is_not_counted(self):
+        out, _ = self.run_read({"https://a.it/sitemap.xml": self.R()})
+        self.assertEqual(out, {"urls": [], "sitemaps_read": 0, "truncated": False})

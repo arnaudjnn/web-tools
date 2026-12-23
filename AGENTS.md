@@ -50,13 +50,17 @@ lives here is the map, the benchmark that shaped the architecture, and the traps
   `emails`, `phoneNumbers`; `/map`), plus `vatNumbers`, which Firecrawl lacks. All
   are fixed rules over the fetched HTML (`extract.ts`, `map.ts`), never an LLM: a VAT
   number carries a checksum, so a pattern is exact where a model invents digits.
+  **Use the open-source rule before writing one**: phones are libphonenumber-js
+  (`/max` metadata), VAT checksums python-stdnum's port `stdnum`, sitemaps Scrapling's
+  `SitemapSpider` methods + protego in the sidecar's `/sitemap`. Ours is only the
+  candidate finding (labels, prefixes, block-aware text) and the merge.
   Without `formats`, `web_fetch` answers markdown text exactly as before. Text is
   read with block elements as newlines (no number or address crosses a table cell)
   and inline elements joined; emails are read on a spaced copy too, so a neighbour
   glued to an address ("info@x.itTel") is dropped. Measured 2026-12-23 on 292 Italian
-  agency sites: every P.IVA a loose regex found, plus 2. `web_map` reads sitemaps
-  through the routed raw fetch (Scrapling `/raw`, Camoufox `/bytes` for Italian
-  hosts), at most 10 sitemap files.
+  agency sites: every P.IVA a loose regex found, plus 2. **`/sitemap` does not take
+  the mode slot**: sitemaps read through `/raw` queued behind 60 s renders on the same
+  slot and web_map timed out (>170 s); direct and concurrent it is 0.4–3.4 s a site.
 - `delay` is explicit-only (no hidden 2 s default), 0–60 s. `WebFetchInput.f` is
   `raw|fit` only; `css_selector` implies `fit`. Fetch-shaped `timeout_ms` max is
   90000 = Scrapling `MAX_FETCH_MS` (a vitest asserts they match); above it is a

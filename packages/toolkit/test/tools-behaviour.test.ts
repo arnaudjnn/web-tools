@@ -250,7 +250,7 @@ describe('formats (Firecrawl /scrape)', () => {
     const body = bodyOf(r);
     expect(body).toMatchObject({
       url: 'https://a.com/', final_url: 'https://www.a.com/', status_code: 200, success: true, mode: 'fast',
-      links: ['https://www.a.com/contatti'], emails: ['info@a.com'], phoneNumbers: ['0577998907'],
+      links: ['https://www.a.com/contatti'], emails: ['info@a.com'], phoneNumbers: ['+390577998907'],
     });
     expect(body.vatNumbers).toEqual([expect.objectContaining({ value: 'IT07130860484', country: 'IT' })]);
     expect(body).not.toHaveProperty('markdown');
@@ -276,34 +276,27 @@ describe('formats (Firecrawl /scrape)', () => {
 });
 
 describe('web_map', () => {
-  it('reads sitemaps through /raw and the homepage through /fetch, ranked by search', async () => {
+  it('reads sitemaps through the sidecar\'s /sitemap and the homepage through /fetch, ranked by search', async () => {
     const calls = fakeSidecars({
-      scrapling: (p, b) => {
-        if (p === '/raw') {
-          const body = b.url.endsWith('/robots.txt')
-            ? 'Sitemap: https://a.com/sm.xml'
-            : '<urlset><url><loc>https://a.com/</loc></url><url><loc>https://a.com/privacy</loc></url></urlset>';
-          return { json: { status: 200, url: b.url, body, size: body.length, mode: 'fast' } };
-        }
-        return page(b.url, 200, '<a href="/contatti">Contatti</a>');
-      },
+      scrapling: (p, b) =>
+        p === '/sitemap'
+          ? { json: { urls: ['https://a.com/', 'https://a.com/privacy'], sitemaps_read: 1, truncated: false } }
+          : page(b.url, 200, '<a href="/contatti">Contatti</a>'),
     });
     const r = await functionMap.web_map({ url: 'a.com', search: 'contatti' });
     expect(r.isError).toBe(false);
     const body = bodyOf(r);
     expect(body.links.map((l: { url: string }) => l.url)).toEqual(['https://a.com/contatti', 'https://a.com/', 'https://a.com/privacy']);
     expect(body.sources).toEqual({ sitemaps: 1, homepage: true });
-    expect(calls.map((c) => `${c.path} ${c.body.url}`)).toEqual([
-      '/raw https://a.com/robots.txt', '/raw https://a.com/sm.xml', '/fetch https://a.com/',
-    ]);
+    expect(calls.map((c) => `${c.path} ${c.body.url}`)).toEqual(['/sitemap https://a.com/', '/fetch https://a.com/']);
+    expect(calls[0]!.body).toMatchObject({ max_sitemaps: 10, limit: 5000, timeout_ms: 30_000 });
   });
 
-  it('an Italian site reads its sitemaps through the Italian exit, and no links at all is isError', async () => {
-    const calls = fakeSidecars({
-      camoufox: (p) => (p === '/bytes' ? { json: { status: 404, b64: '' } } : { json: { status: 500, url: 'https://a.it/', html: '' } }),
+  it('no links at all is isError', async () => {
+    fakeSidecars({
+      scrapling: (p) => (p === '/sitemap' ? { json: { urls: [], sitemaps_read: 0, truncated: false } } : { status: 502, json: { detail: 'x' } }),
     });
-    const r = await functionMap.web_map({ url: 'a.it' });
+    const r = await functionMap.web_map({ url: 'a.it', sitemap: 'only' });
     expect(r.isError).toBe(true);
-    expect(calls.filter((c) => c.host === 'camoufox').map((c) => c.path)).toContain('/bytes');
   });
 });

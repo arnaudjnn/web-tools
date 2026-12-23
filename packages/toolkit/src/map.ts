@@ -1,5 +1,8 @@
-// web_map, Firecrawl's /map: the URLs a site exposes. The fetchers are injected
-// (functions.ts passes the routed ones) so this file is pure logic to test.
+// web_map, Firecrawl's /map: the URLs a site exposes. The sitemaps are read by the
+// Scrapling sidecar's /sitemap (Scrapling's SitemapSpider parsing, protego for
+// robots.txt, concurrent, off the browser slot); the homepage by the routed
+// fetcher. This file merges, filters and ranks; the fetchers are injected so it is
+// pure logic to test.
 
 import domino from '@mixmark-io/domino';
 import { errMsg, log } from './log.js';
@@ -16,12 +19,9 @@ export type MapParams = {
 export type MapLink = { url: string; title?: string };
 export type MapResult = { url: string; links: MapLink[]; sources: { sitemaps: number; homepage: boolean }; warning?: string };
 export type MapFetchers = {
-  raw: (url: string) => Promise<{ status: number; body: string }>;
+  sitemaps: (root: string, limit: number) => Promise<{ urls: string[]; sitemaps_read: number; truncated: boolean }>;
   page: (url: string) => Promise<{ status: number; url: string; html: string }>;
 };
-
-/** Sitemap files read at most: an index can name thousands (one per day of a news archive). */
-export const MAX_SITEMAPS = 10;
 
 /** "example.com", "www.example.com/x" or a URL → the site's root URL. */
 export function siteRoot(input: string): URL {
@@ -38,13 +38,6 @@ export function sameSite(host: string, site: string, subdomains: boolean): boole
   const h = bareHost(host);
   const s = bareHost(site);
   return h === s || (subdomains && h.endsWith(`.${s}`));
-}
-
-export function locsOf(xml: string): { sitemaps: string[]; urls: string[] } {
-  const locs = [...xml.matchAll(/<loc>\s*(?:<!\[CDATA\[)?\s*([^<\]]+?)\s*(?:\]\]>)?\s*<\/loc>/gi)].map((m) =>
-    m[1]!.replace(/&amp;/g, '&'),
-  );
-  return /<sitemapindex[\s>]/i.test(xml) ? { sitemaps: locs, urls: [] } : { sitemaps: [], urls: locs };
 }
 
 const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -89,33 +82,15 @@ export async function mapSite(params: MapParams, fetchers: MapFetchers): Promise
 
   let sitemapsRead = 0;
   if (mode !== 'skip') {
-    const queue: string[] = [];
     try {
-      const robots = await fetchers.raw(new URL('/robots.txt', root).href);
-      if (robots.status < 400) {
-        for (const m of robots.body.matchAll(/^\s*sitemap:\s*(\S+)/gim)) queue.push(m[1]!);
-      }
+      const sm = await fetchers.sitemaps(root.href, limit);
+      sitemapsRead = sm.sitemaps_read;
+      for (const u of sm.urls) add(u, root.href);
+      if (sm.truncated) warnings.push('sitemaps truncated (file, link or time cap)');
     } catch (err) {
-      log(`web_map: robots.txt of ${root.host}:`, errMsg(err));
+      log(`web_map: sitemaps of ${root.host}:`, errMsg(err));
+      warnings.push(`sitemaps failed: ${errMsg(err)}`);
     }
-    if (!queue.length) queue.push(new URL('/sitemap.xml', root).href, new URL('/sitemap_index.xml', root).href);
-    const seen = new Set<string>();
-    while (queue.length && sitemapsRead < MAX_SITEMAPS && found.size < limit) {
-      const sm = queue.shift()!;
-      if (seen.has(sm) || /\.gz(?:$|\?)/i.test(sm)) continue;
-      seen.add(sm);
-      try {
-        const r = await fetchers.raw(sm);
-        if (r.status >= 400 || !/<(?:urlset|sitemapindex)[\s>]/i.test(r.body)) continue;
-        sitemapsRead++;
-        const { sitemaps, urls } = locsOf(r.body);
-        queue.push(...sitemaps);
-        for (const u of urls) add(u, sm);
-      } catch (err) {
-        log(`web_map: sitemap ${sm}:`, errMsg(err));
-      }
-    }
-    if (queue.length && sitemapsRead >= MAX_SITEMAPS) warnings.push(`read the first ${MAX_SITEMAPS} sitemaps only`);
   }
 
   let homepage = false;

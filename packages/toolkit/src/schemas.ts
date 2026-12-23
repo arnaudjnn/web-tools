@@ -43,8 +43,9 @@ export const Formats = z
   .describe(
     'What to return per page, as in Firecrawl\'s /scrape formats: "markdown", "links" (absolute http(s) ' +
       'links), "emails", "phoneNumbers" (tel: links, international or labelled numbers), "vatNumbers" ' +
-      '(checksum-valid EU VAT numbers with the text around each: IT, DE, FR, BE, NL, AT, PT; a bare ' +
-      'number after an Italian label such as "P.IVA" counts as IT). With formats, the result is JSON.',
+      '(EU VAT numbers whose python-stdnum checksum holds, with the text around each; a bare number ' +
+      'after an Italian label such as "P.IVA" counts as IT). Phones are E.164, validated by libphonenumber. ' +
+      'With formats, the result is JSON.',
   );
 
 export const WebFetchInput = z.object({

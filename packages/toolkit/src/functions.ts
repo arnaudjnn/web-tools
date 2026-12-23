@@ -37,7 +37,7 @@ import type {
   WebSessionInput,
 } from './schemas.js';
 import { CRAWL_DEADLINE_MS } from './schemas.js';
-import { scraplingEval, scraplingFetch, scraplingPdf, scraplingRaw, scraplingScreenshot } from './scrapling.js';
+import { scraplingEval, scraplingFetch, scraplingPdf, scraplingScreenshot, scraplingSitemap } from './scrapling.js';
 import { searchSearXNG } from './searxng.js';
 import { SidecarError } from './sidecar.js';
 import { getStats, recordCall } from './stats.js';
@@ -263,34 +263,19 @@ export async function web_crawl(params: z.infer<typeof WebCrawlInput>): Promise<
 }
 
 /**
- * Firecrawl's /map: the site's URLs from its sitemaps (robots.txt's, else
- * /sitemap.xml) and its homepage's links, deduplicated, optionally ranked by
- * `search`. Sitemaps are read as plain text through the routed raw fetch; the
- * homepage through the same fetcher as web_fetch.
+ * Firecrawl's /map: the site's URLs from its sitemaps (the Scrapling sidecar's
+ * /sitemap) and its homepage's links (the same fetcher as web_fetch),
+ * deduplicated, optionally ranked by `search`.
  */
 export async function web_map(params: z.infer<typeof WebMapInput>): Promise<ToolResult> {
   const r = await mapSite(params, {
-    raw: (url) => rawText(url),
+    sitemaps: (root, limit) => scraplingSitemap({ url: root, limit, maxSitemaps: 10, timeoutMs: 30_000 }),
     page: async (url) => {
       const p = await fetchPage(url, { timeoutMs: 60_000 });
       return { status: p.status, url: p.url || url, html: p.html };
     },
   });
   return json(r, r.links.length === 0);
-}
-
-/** A plain-text GET (sitemaps, robots.txt) on the host's egress, the other as fallback. */
-async function rawText(url: string): Promise<{ status: number; body: string }> {
-  return routed(url, 'rawText', {
-    scrapling: async () => {
-      const r = await scraplingRaw({ url, timeoutMs: 30_000 });
-      return { status: r.status, body: r.body };
-    },
-    camoufox: async () => {
-      const r = await camoufoxBytes({ url, timeoutMs: 30_000 });
-      return { status: r.status, body: Buffer.from(r.b64, 'base64').toString('utf8') };
-    },
-  });
 }
 
 // ── Captures ─────────────────────────────────────────────────────────
