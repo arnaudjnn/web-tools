@@ -12,6 +12,7 @@ export const TOOL_NAMES = [
   'web_execute_js',
   'web_crawl',
   'web_map',
+  'web_company_site',
   'web_snapshots',
   'web_archive',
   'web_bytes',

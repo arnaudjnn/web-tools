@@ -2,9 +2,9 @@
 
 **Web tools for AI agents to search, read, and act on the web, on your own infrastructure.**
 
-Twenty tools your agent calls over [MCP](https://modelcontextprotocol.io/), REST, or a CLI:
+Twenty-one tools your agent calls over [MCP](https://modelcontextprotocol.io/), REST, or a CLI:
 
-- **Search**: `web_search` (SearXNG metasearch: Google, Brave, DuckDuckGo and more)
+- **Search**: `web_search` (SearXNG metasearch: Google, Brave, DuckDuckGo and more; `formats` scrapes each result, as Firecrawl's `/search`), and `web_company_site` (a company's own website from its name, proved by the VAT number the site prints)
 - **Read**: `web_fetch` returns clean markdown, or Firecrawl-style `formats` (links, emails, phone numbers, VAT numbers), plus `web_html`, `web_crawl`, `web_map`, `web_screenshot`, `web_pdf`, `web_bytes`, and the Wayback Machine (`web_snapshots`, `web_archive`)
 - **Act**: `web_form_submit` fills and submits a form with a guarded single POST; `web_execute_js`, `web_eval` and `web_spa_fetch` drive pages in a real browser, and `web_session` holds a named page (a login) across calls
 - **Operate**: `web_recycle` (fresh browser and exit IP), `web_usage_stats` (call counts and proxy cost)
@@ -101,7 +101,7 @@ Browser form execution uses Camoufox's [single-attempt form contract](services/c
 
 ## Tools
 
-The server exposes twenty tools over MCP (a few REST-only diagnostics besides).
+The server exposes twenty-one tools over MCP (a few REST-only diagnostics besides).
 
 ### `web_search`
 
@@ -268,6 +268,32 @@ The homepage is read through the same fetcher as `web_fetch`.
 A domain's contact details in two calls: `web_map` with `search: "contact
 privacy legal"`, then `web_crawl` on the first few links with `formats:
 ["vatNumbers", "emails", "phoneNumbers"]`.
+
+### `web_company_site`
+
+A company's own website from its name, **proved by the VAT number the site prints**
+(EU law makes a business print it; the number carries a checksum). One call searches
+the trading name and town (Yahoo), then the quoted VAT number (SearXNG), then name +
+"partita iva" + number, stopping at the first proof; for each result it reads the
+homepage and up to 3 contact/legal pages (static first, as `formats`). Portals, social
+networks, company directories and franchise networks are never candidates.
+
+| Parameter | Type              | Description                                                                |
+| --------- | ----------------- | -------------------------------------------------------------------------- |
+| `name`    | string (required) | Registered or trading name; legal form and "DI <owner>" are dropped        |
+| `vat`     | string (optional) | VAT number; without it there is no `match`, only the sites read            |
+| `city`    | string (optional) | Town, added to the name search                                             |
+| `country` | string (optional) | ISO country of the VAT number (default `IT`)                               |
+| `limit`   | number (optional) | Candidate sites read at most (1–8, default 5)                              |
+| `engines` | string (optional) | Engines for every query                                                     |
+| `formats` | array (optional)  | Per site: `emails`, `phoneNumbers`, `vatNumbers` (default all), `links`   |
+
+Returns `{ match: { domain, url, rank, query, vatNumber: { value, context }, emails,
+phoneNumbers, pages } | null, candidates: [{ domain, url, title, rank, query, status,
+matches, vatNumbers, emails, phoneNumbers, pages }], queries: [{ query, engines,
+results, error? }], took_ms }`. A site is a match only when it prints that number as
+its own: not in a web designer's credit ("realizzato da"…), and not on a site printing
+more than 3 VAT numbers (a directory). The call has a 90 s budget.
 
 ### `web_snapshots`
 
@@ -555,7 +581,8 @@ document the feature.
 | Fetch → markdown | `/scrape` | `/extract` | `/contents` (text) | `/fetch` | Web Unlocker, MCP `scrape_as_markdown` | — | `web_fetch` |
 | Crawl | `/crawl` | `/crawl` | subpages (≤100) | — | Crawl API | — | `web_crawl` (your URL list, as Firecrawl's batch scrape) |
 | Site map | `/map` | `/map` | — | — | Crawl API | — | `web_map` (sitemaps + homepage links) |
-| Emails / phones / VAT numbers | `emails`, `phoneNumbers` formats | — | — | — | — | — | `formats` on `web_fetch` / `web_crawl`, plus `vatNumbers` (checksum-valid EU VAT) |
+| Emails / phones / VAT numbers | `emails`, `phoneNumbers` formats | — | — | — | — | — | `formats` on `web_fetch` / `web_crawl` / `web_search`, plus `vatNumbers` (checksum-valid EU VAT) |
+| Company → its own website | — | — | — | — | — | — | `web_company_site` (search + read, proved by the printed VAT number) |
 | Structured (schema) extract | JSON format | — | JSON-schema summaries | structured output | per-site Scraper APIs | — | **not yet** |
 | Screenshot / page → PDF | screenshot / — | — | — | — | via Browser API | — | both |
 | Anti-bot fetch | yes (cloud only) | — | — | — | Web Unlocker, CAPTCHA solving | stealth, proxies, CAPTCHA solving | residential exits you supply, stealth Firefox, JS-challenge solve; **no CAPTCHA solver** |

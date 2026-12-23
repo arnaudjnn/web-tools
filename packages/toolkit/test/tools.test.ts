@@ -14,9 +14,9 @@ describe('tool registry', () => {
     expect(toolsByName.size).toBe(TOOL_NAMES.length);
   });
 
-  it('JSON-native tools are exactly search, snapshots, archive and usage stats', () => {
+  it('JSON-native tools are exactly search, company site, snapshots, archive and usage stats', () => {
     expect(tools.filter((t) => t.output === 'data').map((t) => t.name).sort()).toEqual(
-      ['web_archive', 'web_search', 'web_snapshots', 'web_usage_stats'],
+      ['web_archive', 'web_company_site', 'web_search', 'web_snapshots', 'web_usage_stats'],
     );
   });
 

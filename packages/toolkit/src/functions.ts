@@ -19,11 +19,13 @@ import { getJob, startJob, withSiteLimit } from './form_jobs.js';
 import { extractFormats, type Format } from './extract.js';
 import { isDeadSite, staticUsable } from './static.js';
 import { renderMarkdown } from './markdown.js';
+import { findCompanySite } from './company.js';
 import { mapSite } from './map.js';
 import { forcedWaitMs, pickBackend, type Backend } from './routing.js';
 import type {
   WebArchiveInput,
   WebBytesInput,
+  WebCompanySiteInput,
   WebCrawlInput,
   WebEvalInput,
   WebExecuteJsInput,
@@ -184,7 +186,39 @@ async function fetchPage(url: string, opts: PageOpts = {}): Promise<FetchedPage>
 // turns a throw into an isError result, so error handling lives in one place.
 
 export async function web_search(params: z.infer<typeof WebSearchInput>): Promise<ToolResult> {
-  return data(await searchSearXNG(params.query, { limit: params.limit ?? 10, engines: params.engines, page: params.page }));
+  const results = await searchSearXNG(params.query, { limit: params.limit ?? 10, engines: params.engines, page: params.page });
+  if (!params.formats) return data(results);
+  // Firecrawl's /search with scrapeOptions: each result fetched, its formats added.
+  const formats = params.formats;
+  const out: Array<Record<string, unknown>> = new Array(results.length);
+  for (let i = 0; i < results.length; i += SEARCH_SCRAPE_CONCURRENCY) {
+    await Promise.all(results.slice(i, i + SEARCH_SCRAPE_CONCURRENCY).map(async (r, j) => {
+      try {
+        const page = await fetchPage(r.url, { timeoutMs: 30_000, staticFirst: true });
+        out[i + j] = { ...(await pageResult(r.url, page, formats)), title: r.title, description: r.description };
+      } catch (err) {
+        out[i + j] = { ...r, status_code: 0, success: false, error: errMsg(err) };
+      }
+    }));
+  }
+  return data(out);
+}
+
+const SEARCH_SCRAPE_CONCURRENCY = 3;
+
+/** A company's own site, proved by the VAT number it prints (company.ts holds the rules). */
+export async function web_company_site(params: z.infer<typeof WebCompanySiteInput>): Promise<ToolResult> {
+  return data(await findCompanySite(params, {
+    search: (query, engines) => searchSearXNG(query, { limit: 10, engines }),
+    page: async (url, deadlineAt) => {
+      const p = await fetchPage(url, { timeoutMs: 30_000, deadlineAt, staticFirst: true });
+      return { status: p.status, url: p.url || url, html: p.html };
+    },
+    sitemapPages: async (domain) => {
+      const r = await scraplingSitemap({ url: `https://${domain}/`, limit: 200, maxSitemaps: 3, timeoutMs: 20_000 });
+      return r.urls;
+    },
+  }));
 }
 
 /**
@@ -725,6 +759,7 @@ const impls: Record<ToolName, (params: any) => Promise<ToolResult>> = {
   web_execute_js,
   web_crawl,
   web_map,
+  web_company_site,
   web_snapshots,
   web_archive,
   web_usage_stats,

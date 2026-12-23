@@ -8,6 +8,7 @@ import {
   WebExecuteJsInput,
   WebCrawlInput,
   WebMapInput,
+  WebCompanySiteInput,
   WebSnapshotsInput,
   WebArchiveInput,
   WebBytesInput,
@@ -125,6 +126,23 @@ export const tools: ToolDefinition[] = [
       'deduplicated, optionally ordered by relevance to `search`. Returns {url, links:[{url, title}], ' +
       'sources}. Use it to find a site\'s contact or legal pages before web_crawl.',
     parameters: WebMapInput,
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: 'web_company_site',
+    description:
+      'Find a company\'s own website from its name, proved by the VAT number the site prints. Searches the ' +
+      'name (and town), then the VAT number; reads the first results\' homepage and contact/legal pages (as ' +
+      'web_fetch formats) and returns as `match` the first site printing that VAT number, not in a web ' +
+      'designer\'s credit, on a site listing at most 3 businesses. Returns {match, candidates (every site read, ' +
+      'with its VAT numbers, emails, phones), queries, took_ms}. Without `vat` there is no match, only candidates.',
+    parameters: WebCompanySiteInput,
+    output: 'data',
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,

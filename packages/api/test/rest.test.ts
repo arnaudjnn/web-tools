@@ -112,7 +112,7 @@ describe('MCP', () => {
   it('lists every tool with its annotations', async () => {
     const client = await connect();
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(20); // 20 MCP tools (REST-only diagnostics excluded)
+    expect(tools).toHaveLength(21); // 21 MCP tools (REST-only diagnostics excluded)
     expect(tools.find((t) => t.name === 'web_recycle')?.annotations?.destructiveHint).toBe(true);
   });
 });

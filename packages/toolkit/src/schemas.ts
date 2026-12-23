@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { COMPANY_FORMATS } from './company.js';
 import { FORMATS } from './extract.js';
 
 /**
@@ -13,22 +14,6 @@ export const MAX_MAP_LINKS = 5000;
 export const MAX_CRAWL_URLS = 20;
 export const CRAWL_DEADLINE_MS = 300_000;
 
-export const WebSearchInput = z.object({
-  query: z.string().min(1).describe('The search query'),
-  limit: z
-    .number()
-    .min(1)
-    .max(20)
-    .optional()
-    .describe('Max number of results (default: 10)'),
-  engines: z
-    .string()
-    .optional()
-    .describe(
-      'Comma-separated list of engines to use (e.g. "yahoo", "yahoo,bing"). Overrides the default engines. "yahoo" is fetched by a stealth browser on a residential exit and honours site: (use it for site:linkedin.com/in); each listed engine is asked separately and merged.',
-    ),
-  page: z.number().int().min(1).max(5).optional().describe('Results page (default 1)'),
-});
 
 
 /**
@@ -47,6 +32,44 @@ export const Formats = z
       'after an Italian label such as "P.IVA" counts as IT). Phones are E.164, validated by libphonenumber. ' +
       'With formats, the result is JSON.',
   );
+
+export const WebSearchInput = z.object({
+  query: z.string().min(1).describe('The search query'),
+  limit: z
+    .number()
+    .min(1)
+    .max(20)
+    .optional()
+    .describe('Max number of results (default: 10)'),
+  engines: z
+    .string()
+    .optional()
+    .describe(
+      'Comma-separated list of engines to use (e.g. "yahoo", "yahoo,bing"). Overrides the default engines. "yahoo" is fetched by a stealth browser on a residential exit and honours site: (use it for site:linkedin.com/in); each listed engine is asked separately and merged.',
+    ),
+  page: z.number().int().min(1).max(5).optional().describe('Results page (default 1)'),
+  formats: Formats.describe(
+    'As Firecrawl\'s /search scrapeOptions: each result is also fetched and these formats added to it ' +
+      '("markdown", "links", "emails", "phoneNumbers", "vatNumbers"), 3 at a time.',
+  ),
+});
+
+export const WebCompanySiteInput = z.object({
+  name: z.string().min(2).describe('The company\'s registered or trading name, e.g. "AGENZIA IL TIMONE S.N.C. DI MAURO CORDANO & C."'),
+  vat: z
+    .string()
+    .optional()
+    .describe('Its VAT number ("IT01234567897" or "01234567897"). Without it nothing can be proved: no `match`, only the sites read.'),
+  city: z.string().optional().describe('Its town, which narrows the name search ("Rapallo")'),
+  country: z.string().length(2).optional().describe('ISO country of the VAT number (default "IT")'),
+  limit: z.number().int().min(1).max(8).optional().describe('Candidate sites to read at most (default 5)'),
+  engines: z.string().optional().describe('Search engines for every query (default: "yahoo" for the name, SearXNG\'s for the quoted VAT number)'),
+  formats: z
+    .array(z.enum(COMPANY_FORMATS))
+    .min(1)
+    .optional()
+    .describe('What to return per site read: "emails", "phoneNumbers", "vatNumbers" (default all three), "links" (its homepage links)'),
+});
 
 export const WebFetchInput = z.object({
   url: z.string().url().describe('URL to fetch'),

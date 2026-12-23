@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { Command } from 'commander';
-import { registerSearchCommand } from './commands/search.js';
+import { registerCompanySiteCommand, registerSearchCommand } from './commands/search.js';
 import { registerFetchCommand } from './commands/fetch.js';
 import { registerCrawlCommand } from './commands/crawl.js';
 import { registerWaybackCommand } from './commands/wayback.js';
@@ -15,6 +15,7 @@ program
   .option('--json', 'Output raw JSON (default: pretty-printed)');
 
 registerSearchCommand(program);
+registerCompanySiteCommand(program);
 registerFetchCommand(program);
 registerCrawlCommand(program);
 registerWaybackCommand(program);
