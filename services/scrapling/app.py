@@ -878,6 +878,74 @@ async def sitemap(req: SitemapRequest):
         )
 
 
+# ── Static pages: /static ────────────────────────────────────────────
+#
+# The first rung of the toolkit's static-first fetch (fetchPage, `staticFirst`):
+# one GET through Scrapling's own AsyncFetcher — curl_cffi with Chrome's TLS and
+# HTTP/2 fingerprint and real browser headers — on the direct exit, OFF the
+# browser slots like /sitemap. Most small sites are server-rendered; a browser
+# render on a residential exit is what they cost before (30-80 s queued behind
+# other renders, per-GB proxy) for HTML a plain GET returns in under a second.
+# The caller decides whether the answer is usable (toolkit staticUsable) and
+# falls back to the browser when it is not; `challenged` is this side's evidence.
+
+STATIC_CONCURRENCY = int(os.environ.get("STATIC_CONCURRENCY", "16"))
+_static_slots = asyncio.Semaphore(STATIC_CONCURRENCY)
+STATIC_MAX_BYTES = 5_000_000
+
+
+class StaticRequest(BaseModel):
+    url: str = Field(..., description="Page URL (http/https)")
+    timeout_ms: int = Field(15_000, ge=1_000, le=60_000, description="Deadline for the GET")
+
+
+class StaticResponse(BaseModel):
+    status: int
+    url: str
+    html: str
+    size: int
+    challenged: bool = Field(..., description="The answer is a challenge interstitial (looks_like_challenge)")
+    content_type: str | None = None
+
+
+async def static_get(url: str, timeout_ms: int, get: Callable[..., Any]) -> dict:
+    """One impersonated GET → the StaticResponse fields. `get` is AsyncFetcher.get."""
+    async with _static_slots:
+        r = await asyncio.wait_for(
+            # follow_redirects left at Scrapling's "safe": no redirect into a private address
+            get(url, timeout=timeout_ms / 1000, stealthy_headers=True, retries=1),
+            timeout=timeout_ms / 1000 + 5,
+        )
+    body = r.body if isinstance(r.body, (bytes, bytearray)) else str(r.body or "").encode()
+    ctype = (r.headers or {}).get("content-type") or (r.headers or {}).get("Content-Type")
+    if ctype and not re.search(r"html|xml|text", ctype, re.I):
+        html = ""  # a PDF or an image is not a page to read
+    else:
+        html = body[:STATIC_MAX_BYTES].decode(getattr(r, "encoding", None) or "utf-8", "replace")
+    return {
+        "status": int(r.status),
+        "url": str(r.url),
+        "html": html,
+        "size": len(body),
+        "challenged": looks_like_challenge(int(r.status), html),
+        "content_type": ctype,
+    }
+
+
+@app.post("/static", response_model=StaticResponse)
+async def static_endpoint(req: StaticRequest):
+    if urlsplit(req.url).scheme not in ("http", "https"):
+        raise HTTPException(status_code=422, detail="url must be http(s)")
+    from scrapling.fetchers import AsyncFetcher
+
+    try:
+        return StaticResponse(**await static_get(req.url, req.timeout_ms, AsyncFetcher.get))
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail=f"[static] no answer within {req.timeout_ms} ms")
+    except Exception as e:  # noqa: BLE001 - DNS, refused, TLS: the caller falls back or reports
+        raise HTTPException(status_code=502, detail=f"[static] {redact(str(e))[:500]}")
+
+
 # ── Capture through page_action: screenshot / pdf / eval ────────────
 #
 # No auto-escalation here, unlike /fetch: a challenged page should be ROUTED

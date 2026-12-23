@@ -132,6 +132,10 @@ Returns the page content as markdown. With `formats`, returns one JSON page
 instead: `{ url, final_url?, status_code, success, mode, markdown?, links?,
 emails?, phoneNumbers?, vatNumbers? }`.
 
+With `formats`, the page is fetched static first: one plain GET as Chrome (the
+Scrapling sidecar's `/static`), and a browser render only when that answer is an
+error, a challenge or a script shell. `mode: "static"` says the browser was not needed.
+
 The formats besides markdown are read off the HTML by fixed rules, with no LLM
 (`packages/toolkit/src/extract.ts`). The rules are maintained libraries:
 Google's libphonenumber ([libphonenumber-js](https://www.npmjs.com/package/libphonenumber-js),

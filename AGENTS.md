@@ -61,6 +61,13 @@ lives here is the map, the benchmark that shaped the architecture, and the traps
   agency sites: every P.IVA a loose regex found, plus 2. **`/sitemap` does not take
   the mode slot**: sitemaps read through `/raw` queued behind 60 s renders on the same
   slot and web_map timed out (>170 s); direct and concurrent it is 0.4–3.4 s a site.
+  **`formats` fetch static first** (`static.ts`, the sidecar's `/static`: Scrapling's
+  `AsyncFetcher`, curl_cffi as Chrome, off the slots, 16 at once): the browser renders
+  only when the plain GET is an error, a challenge (`looks_like_challenge`) or a shell
+  (<400 readable characters), and a host that does not resolve is not retried in one.
+  `web_map`'s homepage too. Without `formats` nothing changed. Why: agency sites queued
+  30–80 s each behind other renders on the one Italian browser and its per-GB exit,
+  for HTML a plain GET returns in under a second.
 - `delay` is explicit-only (no hidden 2 s default), 0–60 s. `WebFetchInput.f` is
   `raw|fit` only; `css_selector` implies `fit`. Fetch-shaped `timeout_ms` max is
   90000 = Scrapling `MAX_FETCH_MS` (a vitest asserts they match); above it is a

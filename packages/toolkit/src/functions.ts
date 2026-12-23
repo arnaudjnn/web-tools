@@ -17,6 +17,7 @@ import { web_agent } from './agent.js';
 import { errMsg, log } from './log.js';
 import { getJob, startJob, withSiteLimit } from './form_jobs.js';
 import { extractFormats, type Format } from './extract.js';
+import { isDeadSite, staticUsable } from './static.js';
 import { renderMarkdown } from './markdown.js';
 import { mapSite } from './map.js';
 import { forcedWaitMs, pickBackend, type Backend } from './routing.js';
@@ -37,7 +38,7 @@ import type {
   WebSessionInput,
 } from './schemas.js';
 import { CRAWL_DEADLINE_MS } from './schemas.js';
-import { scraplingEval, scraplingFetch, scraplingPdf, scraplingScreenshot, scraplingSitemap } from './scrapling.js';
+import { scraplingEval, scraplingFetch, scraplingPdf, scraplingScreenshot, scraplingSitemap, scraplingStatic } from './scrapling.js';
 import { searchSearXNG } from './searxng.js';
 import { SidecarError } from './sidecar.js';
 import { getStats, recordCall } from './stats.js';
@@ -113,6 +114,8 @@ type PageOpts = {
   clickAll?: string[];
   settleMs?: number;
   freshIp?: boolean;
+  /** Try one plain GET first and render only if it is not the page (static.ts). */
+  staticFirst?: boolean;
 };
 
 // What a sidecar call may cost above its own timeout before the client aborts
@@ -153,8 +156,23 @@ async function scraplingPage(url: string, opts: PageOpts): Promise<FetchedPage> 
   });
 }
 
+/** The static rung: the page from one plain GET, or null when a browser must render it. */
+async function staticPage(url: string, opts: PageOpts): Promise<FetchedPage | null> {
+  try {
+    const p = await scraplingStatic({ url, timeoutMs: Math.min(15_000, attemptTimeout(opts)) });
+    return staticUsable(p) ? { status: p.status, url: p.url, html: p.html, size: p.size, mode: 'static', escalated: false } : null;
+  } catch (err) {
+    if (isDeadSite(errMsg(err))) throw err;
+    return null;
+  }
+}
+
 /** Every page consumer (web_fetch, web_html, web_crawl) fetches through here. */
-function fetchPage(url: string, opts: PageOpts = {}): Promise<FetchedPage> {
+async function fetchPage(url: string, opts: PageOpts = {}): Promise<FetchedPage> {
+  if (opts.staticFirst) {
+    const page = await staticPage(url, opts);
+    if (page) return page;
+  }
   return routed(url, 'fetchPage', {
     camoufox: () => camoufoxPage(url, opts),
     scrapling: () => scraplingPage(url, opts),
@@ -195,7 +213,8 @@ export async function web_fetch(params: z.infer<typeof WebFetchInput>): Promise<
   // An explicit delay is a settle time the caller asked for; absent it, the
   // fetcher's own stability wait is the whole story (no hidden default).
   const delayMs = params.delay && params.delay > 0 ? Math.round(params.delay * 1000) : undefined;
-  const page = await fetchPage(params.url, { timeoutMs: 60_000, waitMs: delayMs });
+  // Formats read what the HTML says, so a plain GET serves most pages (static.ts).
+  const page = await fetchPage(params.url, { timeoutMs: 60_000, waitMs: delayMs, staticFirst: !!params.formats && !delayMs });
   // Formats asked for: one JSON page, as a web_crawl result (Firecrawl's /scrape).
   if (params.formats) {
     const r = await pageResult(params.url, page, params.formats);
@@ -252,7 +271,7 @@ export async function web_crawl(params: z.infer<typeof WebCrawlInput>): Promise<
   const results: Array<Record<string, unknown>> = [];
   for (const url of params.urls) {
     try {
-      const page = await fetchPage(url, { timeoutMs: params.timeout_ms ?? 60_000, deadlineAt });
+      const page = await fetchPage(url, { timeoutMs: params.timeout_ms ?? 60_000, deadlineAt, staticFirst: !!params.formats });
       results.push(await pageResult(url, page, params.formats ?? ['markdown'], params.css_selector));
     } catch (err) {
       log(`web_crawl: ${url} failed:`, errMsg(err));
@@ -271,7 +290,7 @@ export async function web_map(params: z.infer<typeof WebMapInput>): Promise<Tool
   const r = await mapSite(params, {
     sitemaps: (root, limit) => scraplingSitemap({ url: root, limit, maxSitemaps: 10, timeoutMs: 30_000 }),
     page: async (url) => {
-      const p = await fetchPage(url, { timeoutMs: 60_000 });
+      const p = await fetchPage(url, { timeoutMs: 60_000, staticFirst: true });
       return { status: p.status, url: p.url || url, html: p.html };
     },
   });

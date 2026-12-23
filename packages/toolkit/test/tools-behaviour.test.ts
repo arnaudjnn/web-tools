@@ -254,7 +254,8 @@ describe('formats (Firecrawl /scrape)', () => {
     });
     expect(body.vatNumbers).toEqual([expect.objectContaining({ value: 'IT07130860484', country: 'IT' })]);
     expect(body).not.toHaveProperty('markdown');
-    expect(calls.map((c) => c.path)).toEqual(['/fetch']);
+    // The plain GET answered no page (the fake's /static is not one), so the browser rendered it.
+    expect(calls.map((c) => c.path)).toEqual(['/static', '/fetch']);
   });
 
   it('web_fetch with formats: a blocked page is isError with success:false', async () => {
@@ -275,6 +276,49 @@ describe('formats (Firecrawl /scrape)', () => {
   });
 });
 
+describe('static first (formats read what the HTML says)', () => {
+  const LONG = `<html><body><main>${'Agenzia immobiliare in centro, vendite e affitti. '.repeat(12)}</main><p>P.IVA 07130860484</p></body></html>`;
+  const plain = (url: string, over: Record<string, unknown> = {}) => ({ json: { status: 200, url, html: LONG, size: LONG.length, challenged: false, ...over } });
+
+  it('a server-rendered page is served by the plain GET: no browser at all', async () => {
+    const calls = fakeSidecars({ scrapling: (p, b) => (p === '/static' ? plain(b.url) : page(b.url)) });
+    const r = await functionMap.web_fetch({ url: 'https://agenzia.it/', formats: ['vatNumbers'] });
+    expect(bodyOf(r)).toMatchObject({ success: true, mode: 'static', vatNumbers: [expect.objectContaining({ number: '07130860484' })] });
+    expect(calls.map((c) => c.path)).toEqual(['/static']);
+    expect(calls[0]!.body).toMatchObject({ url: 'https://agenzia.it/', timeout_ms: 15_000 });
+  });
+
+  it('a challenge, an error status or a script shell goes to the browser', async () => {
+    for (const over of [{ challenged: true, status: 403 }, { status: 404 }, { html: '<div id="root"></div><script>app()</script>' }]) {
+      const calls = fakeSidecars({ scrapling: (p, b) => (p === '/static' ? plain(b.url, over) : page(b.url, 200, LONG)) });
+      const r = await functionMap.web_fetch({ url: 'https://spa.com/', formats: ['vatNumbers'] });
+      expect(bodyOf(r).mode).toBe('fast');
+      expect(calls.map((c) => c.path)).toEqual(['/static', '/fetch']);
+    }
+  });
+
+  it('a host that does not resolve is not retried in a browser', async () => {
+    const calls = fakeSidecars({ scrapling: (p, b) => (p === '/static' ? { status: 502, json: { detail: '[static] Failed to perform, curl: (6) Could not resolve host: gone.it' } } : page(b.url)) });
+    const r = await functionMap.web_fetch({ url: 'https://gone.it/', formats: ['vatNumbers'] });
+    expect(r.isError).toBe(true);
+    expect(calls.map((c) => c.path)).toEqual(['/static']);
+  });
+
+  it('without formats (markdown text) or with a delay, nothing changes: the browser renders', async () => {
+    const calls = fakeSidecars({ scrapling: (p, b) => (p === '/static' ? plain(b.url) : p === '/fetch' ? page(b.url) : { json: { markdown: 'md' } }) });
+    await functionMap.web_fetch({ url: 'https://a.com/' });
+    await functionMap.web_fetch({ url: 'https://a.com/', formats: ['links'], delay: 2 });
+    expect(calls.map((c) => c.path)).not.toContain('/static');
+  });
+
+  it('web_crawl with formats reads each URL static first', async () => {
+    const calls = fakeSidecars({ scrapling: (p, b) => (p === '/static' ? plain(b.url) : page(b.url)) });
+    const r = await functionMap.web_crawl({ urls: ['https://a.com/', 'https://a.com/contatti'], formats: ['vatNumbers'] });
+    expect(bodyOf(r).results.map((x: { mode: string }) => x.mode)).toEqual(['static', 'static']);
+    expect(calls.map((c) => c.path)).toEqual(['/static', '/static']);
+  });
+});
+
 describe('web_map', () => {
   it('reads sitemaps through the sidecar\'s /sitemap and the homepage through /fetch, ranked by search', async () => {
     const calls = fakeSidecars({
@@ -288,7 +332,7 @@ describe('web_map', () => {
     const body = bodyOf(r);
     expect(body.links.map((l: { url: string }) => l.url)).toEqual(['https://a.com/contatti', 'https://a.com/', 'https://a.com/privacy']);
     expect(body.sources).toEqual({ sitemaps: 1, homepage: true });
-    expect(calls.map((c) => `${c.path} ${c.body.url}`)).toEqual(['/sitemap https://a.com/', '/fetch https://a.com/']);
+    expect(calls.map((c) => `${c.path} ${c.body.url}`)).toEqual(['/sitemap https://a.com/', '/static https://a.com/', '/fetch https://a.com/']);
     expect(calls[0]!.body).toMatchObject({ max_sitemaps: 10, limit: 5000, timeout_ms: 30_000 });
   });
 

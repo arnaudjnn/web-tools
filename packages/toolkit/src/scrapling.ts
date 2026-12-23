@@ -5,11 +5,14 @@
 //   /fetch       pages: residential egress, JS-challenge solving
 //   /markdown    HTML→markdown, pure CPU (no browser)
 //   /raw         plain HTTP GET (CDX JSON, archived pages) — no browser
+//   /static      one GET as Chrome (curl_cffi), off the browser slots — static-first pages
+//   /sitemap     a site's sitemaps (Scrapling's parser), off the browser slots
 //   /screenshot  /pdf /eval through one shared browser session per mode
 
 import { Config } from './config.js';
 import { log } from './log.js';
 import { createSidecar, SidecarError } from './sidecar.js';
+import type { StaticPage } from './static.js';
 
 export type ScraplingMode = 'fast' | 'stealth' | 'solve';
 
@@ -117,6 +120,12 @@ export function scraplingRaw(params: {
 
 /** web_map's sitemap half: robots.txt + sitemaps read by the sidecar with Scrapling's parser. */
 export type ScraplingSitemapResult = { urls: string[]; sitemaps_read: number; truncated: boolean };
+
+/** One GET as Chrome (Scrapling's AsyncFetcher) on the direct exit; static.ts decides if it is the page. */
+export function scraplingStatic(params: { url: string; timeoutMs?: number }): Promise<StaticPage> {
+  const timeoutMs = params.timeoutMs ?? 15_000;
+  return post<StaticPage>('/static', { url: params.url, timeout_ms: timeoutMs }, timeoutMs);
+}
 
 export function scraplingSitemap(params: {
   url: string;

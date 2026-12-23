@@ -218,3 +218,41 @@ class ReadSitemaps(unittest.TestCase):
     def test_an_empty_or_broken_sitemap_is_not_counted(self):
         out, _ = self.run_read({"https://a.it/sitemap.xml": self.R()})
         self.assertEqual(out, {"urls": [], "sitemaps_read": 0, "truncated": False})
+
+
+class StaticGet(unittest.TestCase):
+    """/static's one GET, with Scrapling's AsyncFetcher.get faked."""
+
+    class R:
+        def __init__(self, status=200, body=b"<html><body>Ciao</body></html>", headers=None, url="https://a.it/"):
+            self.status, self.body, self.url = status, body, url
+            self.headers = {"content-type": "text/html; charset=utf-8"} if headers is None else headers
+            self.encoding = "utf-8"
+
+    def run_get(self, r):
+        import asyncio
+
+        asked = {}
+
+        async def get(url, **kw):
+            asked.update(kw, url=url)
+            return r
+
+        return asyncio.run(app.static_get("https://a.it/", 15_000, get)), asked
+
+    def test_page(self):
+        out, asked = self.run_get(self.R())
+        self.assertEqual(out["status"], 200)
+        self.assertIn("Ciao", out["html"])
+        self.assertFalse(out["challenged"])
+        self.assertEqual(asked["timeout"], 15)
+        self.assertNotIn("follow_redirects", asked)  # Scrapling's "safe" default
+
+    def test_challenge_is_reported(self):
+        out, _ = self.run_get(self.R(status=403, body=b"<title>Just a moment...</title>"))
+        self.assertTrue(out["challenged"])
+
+    def test_not_a_page(self):
+        out, _ = self.run_get(self.R(body=b"%PDF-1.7", headers={"content-type": "application/pdf"}))
+        self.assertEqual(out["html"], "")
+        self.assertEqual(out["size"], 8)
