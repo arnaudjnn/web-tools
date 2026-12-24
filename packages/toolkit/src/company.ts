@@ -102,7 +102,7 @@ export type CompanyResult = {
 /** Legal forms and liquidation, with and without dots; never part of what a business trades as. */
 const LEGAL = [
   /\bsociet[aà]'?\s+(?:a\s+responsabilit[aà]'?\s+limitata(?:\s+semplificata|\s+a\s+capitale\s+ridotto)?|in\s+accomandita\s+(?:semplice|per\s+azioni)|in\s+nome\s+collettivo|per\s+azioni|semplice|cooperativa(?:\s+a\s+r\.?\s*l\.?)?)/gi,
-  /\b(?:s\.?\s?r\.?\s?l\.?\s?s\.?|s\.?\s?r\.?\s?l\.?|s\.?\s?a\.?\s?s\.?|s\.?\s?n\.?\s?c\.?|s\.?\s?p\.?\s?a\.?|s\.?\s?a\.?\s?p\.?\s?a\.?|s\.?\s?s\.?|soc\.?\s+coop\.?|scarl|unipersonale|gmbh|ltd|in\s+liquidazione)(?=\s|$|[,.;)-])/gi,
+  /\b(?:s\.?\s?r\.?\s?l\.?\s?s\.?|s\.?\s?r\.?\s?l\.?(?:\s+semplificata)?|s\.?\s?a\.?\s?s\.?|s\.?\s?n\.?\s?c\.?|s\.?\s?p\.?\s?a\.?|s\.?\s?a\.?\s?p\.?\s?a\.?|s\.?\s?s\.?|soc\.?\s+coop\.?|scarl|unipersonale|gmbh|ltd|in\s+liquidazione)(?=\s|$|[,.;)-])/gi,
   /\s(?:&|e)\s*c(?:o)?\.?(?=\s|$)/gi,
 ]
 
@@ -136,7 +136,12 @@ export function companyQueries(p: CompanyParams): { query: string; engines: stri
   const own = (fallback: string | undefined) => p.engines ?? fallback;
   const by = p.by ?? COMPANY_SEARCHES;
   const qs: { query: string; engines: string | undefined; vatQuery?: string }[] = [];
-  if (vat && by.includes('vat')) qs.push({ query: `"${vat}"`, engines: own(undefined), vatQuery: vat });
+  if (vat && by.includes('vat')) {
+    // Measured 2026-12-24 on 35 numbers: Yahoo showed 23 of them, SearXNG's engines 18.
+    const number = { query: `"${vat}"`, vatQuery: vat };
+    qs.push({ ...number, engines: own('yahoo-it') });
+    if (!p.engines) qs.push({ ...number, engines: undefined });
+  }
   if (by.includes('name')) {
     qs.push({ query: [trading, p.city].filter(Boolean).join(' '), engines: own('yahoo-it') });
     if (vat) qs.push({ query: `${trading} partita iva ${vat}`, engines: own('yahoo-it') });

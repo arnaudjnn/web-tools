@@ -86,9 +86,9 @@ lives here is the map, the benchmark that shaped the architecture, and the traps
 - **`web_company_site` (`company.ts`) answers "which site is this company's" by proof,
   never by resemblance**: a site is the match only when it prints the VAT number asked
   for, not in a maker's credit, on a site printing at most 3 numbers. No `vat`, no
-  match. Queries in order, stopping at the first proof: trading name + town on Yahoo
-  (6/12 first-ranked on known Italian agency sites, 2026-12-23), the quoted number on
-  SearXNG, name + "partita iva" + number on Yahoo. Search and fetcher are injected
+  match. Queries in order, stopping at the first proof: the quoted number on Yahoo (showed
+  23 of 35 numbers, 2026-12-24) then on SearXNG (18 of 35), trading name + town on Yahoo,
+  name + "partita iva" + number on Yahoo. `engines` replaces them all. Search and fetcher are injected
   (pure to test, like `map.ts`). `SHARED_SITES` (portals, directories, franchise
   networks, social) are never candidates: add a host there when one turns up as a
   false candidate. `web_search` `formats` is Firecrawl's `/search` scrapeOptions.

@@ -68,3 +68,10 @@ describe('validateParams', () => {
     expect(validateParams('web_fetch', { url: 'https://e.com/', f: 'bm25' }).ok).toBe(false);
   });
 });
+
+describe('null parameters', () => {
+  it('are absent ones, as a database row gives them; a required one is still asked for', () => {
+    expect(validateParams('web_company_site', { name: 'TIMONE', city: null, vat: null })).toMatchObject({ ok: true, params: { name: 'TIMONE' } });
+    expect(validateParams('web_company_site', { name: null })).toMatchObject({ ok: false, status: 400 });
+  });
+});

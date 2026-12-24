@@ -380,7 +380,11 @@ export type ValidationResult =
 export function validateParams(name: string, body: unknown): ValidationResult {
   const tool = toolsByName.get(name);
   if (!tool) return { ok: false, status: 404, error: `Unknown tool: ${name}` };
-  const parsed = tool.parameters.safeParse(body ?? {});
+  // null is how a database row says "none": an absent parameter, not a wrong one.
+  const given = body && typeof body === 'object' && !Array.isArray(body)
+    ? Object.fromEntries(Object.entries(body).filter(([, v]) => v !== null))
+    : (body ?? {});
+  const parsed = tool.parameters.safeParse(given);
   if (!parsed.success) {
     return { ok: false, status: 400, error: 'invalid_params', issues: parsed.error.issues };
   }

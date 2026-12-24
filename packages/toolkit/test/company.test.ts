@@ -56,6 +56,8 @@ describe('tradingName', () => {
     expect(tradingName('NANI IMMOBILIARE DI NANI CARLO')).toBe('NANI IMMOBILIARE');
     expect(tradingName('VENALIA IMMOBILI S.R.L.')).toBe('VENALIA IMMOBILI');
     expect(tradingName('IRONCASA 1 SRL')).toBe('IRONCASA 1');
+    expect(tradingName('AFFARI IMMOBILIARI E SERVIZI S.R.L. SEMPLIFICATA')).toBe('AFFARI IMMOBILIARI E SERVIZI');
+    expect(tradingName('CASA MIA S.R.L.S.')).toBe('CASA MIA');
   });
   it("a professional's practice keeps the person's name", () => {
     expect(tradingName('STUDIO LEGALE DI MARIO ROSSI')).toBe('STUDIO LEGALE DI MARIO ROSSI');
@@ -73,14 +75,16 @@ describe('tradingName', () => {
 describe('companyQueries', () => {
   it('the quoted number, then the name and town on yahoo, then name + number', () => {
     expect(companyQueries({ name: 'NANI IMMOBILIARE DI NANI CARLO', city: 'PIACENZA', vat: `IT${VAT}` })).toEqual([
+      { query: `"${VAT}"`, engines: 'yahoo-it', vatQuery: VAT },
       { query: `"${VAT}"`, engines: undefined, vatQuery: VAT },
       { query: 'NANI IMMOBILIARE PIACENZA', engines: 'yahoo-it' },
       { query: `NANI IMMOBILIARE partita iva ${VAT}`, engines: 'yahoo-it' },
     ]);
   });
-  it('`by` picks the searches: the number alone never asks yahoo', () => {
+  it('`by` picks the searches', () => {
     const p = { name: 'FARECASA S.R.L.', vat: VAT };
-    expect(companyQueries({ ...p, by: ['vat'] })).toEqual([{ query: `"${VAT}"`, engines: undefined, vatQuery: VAT }]);
+    expect(companyQueries({ ...p, by: ['vat'] }).map((q) => q.engines)).toEqual(['yahoo-it', undefined]);
+    expect(companyQueries({ ...p, by: ['vat'], engines: 'google' })).toEqual([{ query: `"${VAT}"`, engines: 'google', vatQuery: VAT }]);
     expect(companyQueries({ ...p, by: ['name'] }).map((q) => q.engines)).toEqual(['yahoo-it', 'yahoo-it']);
   });
   it('without a number only the name; engines override every query', () => {
@@ -179,7 +183,7 @@ describe('findCompanySite', () => {
 
     const wrong = await findCompanySite({ name: 'TIMONE S.R.L.', vat: VAT }, web(pages, results));
     expect(wrong.match).toBeNull();
-    expect(wrong.queries.map((q) => q.query)).toEqual([`"${VAT}"`, 'TIMONE', `TIMONE partita iva ${VAT}`]);
+    expect(wrong.queries.map((q) => q.query)).toEqual([`"${VAT}"`, `"${VAT}"`, 'TIMONE', `TIMONE partita iva ${VAT}`]);
   });
 
   it('the quoted number: a result not showing it is never read (engines that ignore quotes)', async () => {
@@ -207,7 +211,7 @@ describe('findCompanySite', () => {
     const f = web(pages, { [`${tradingName('I.M.I. S.R.L.')} BERGAMO`]: ['https://imi.it/'], [`"${VAT}"`]: junk });
     const r = await findCompanySite({ name: 'I.M.I. S.R.L.', vat: VAT, city: 'BERGAMO', limit: 3 }, f);
     expect(r.match?.domain).toBe('imi.it');
-    expect(r.candidates.map((c) => c.domain)).toEqual(['j1.it', 'j2.it', 'j3.it', 'imi.it']);
+    expect(r.candidates.map((c) => c.domain)).toEqual(['j1.it', 'j2.it', 'j3.it', 'j4.it', 'imi.it']);
   });
 
   it('reads at most `limit` sites, and returns only the formats asked for', async () => {

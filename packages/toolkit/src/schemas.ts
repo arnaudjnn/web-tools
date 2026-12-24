@@ -68,7 +68,7 @@ export const WebCompanySiteInput = z.object({
     .min(1)
     .optional()
     .describe('Which searches to run: "vat" (the quoted number), "name" (default both, the number first)'),
-  engines: z.string().optional().describe('Search engines for every query (default: "yahoo-it" for the name, SearXNG\'s for the quoted VAT number)'),
+  engines: z.string().optional().describe('Search engines for EVERY query, the VAT number\'s included (default: "yahoo-it", and SearXNG\'s too for the number). Best left out: Bing answers a server with unrelated results'),
   formats: z
     .array(z.enum(COMPANY_FORMATS))
     .min(1)
