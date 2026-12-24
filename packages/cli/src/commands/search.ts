@@ -44,13 +44,15 @@ export function registerCompanySiteCommand(program: Command) {
     .argument('<name>', "The company's name")
     .option('--vat <vat>', 'Its VAT number (without it there is no match, only candidates)')
     .option('--city <city>', 'Its town')
+    .option('--by <searches>', 'Searches to run: vat, name (default: both, vat first)')
     .option('-l, --limit <n>', 'Candidate sites to read (default: 5)')
-    .action(async (name: string, opts: { vat?: string; city?: string; limit?: string }) => {
+    .action(async (name: string, opts: { vat?: string; city?: string; by?: string; limit?: string }) => {
       const r = (
         await runTool('web_company_site', {
           name,
           ...(opts.vat ? { vat: opts.vat } : {}),
           ...(opts.city ? { city: opts.city } : {}),
+          ...(opts.by ? { by: opts.by.split(',') } : {}),
           ...(opts.limit ? { limit: parseInt(opts.limit, 10) } : {}),
         })
       ).data as {

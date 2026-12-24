@@ -276,8 +276,8 @@ privacy legal"`, then `web_crawl` on the first few links with `formats:
 
 A company's own website from its name, **proved by the VAT number the site prints**
 (EU law makes a business print it; the number carries a checksum). One call searches
-the trading name and town (Yahoo through the exits in `SEARCH_EXITS`, `yahoo-it`), then the quoted VAT number (SearXNG), then name +
-"partita iva" + number, stopping at the first proof; for each result it reads the
+the quoted VAT number (SearXNG), then the trading name and town (Yahoo through the exits in `SEARCH_EXITS`, `yahoo-it`), then name +
+"partita iva" + number (Yahoo), stopping at the first proof; for each result it reads the
 homepage and up to 3 contact/legal pages (static first, as `formats`). Portals, social
 networks, company directories and franchise networks are never candidates.
 
@@ -288,6 +288,7 @@ networks, company directories and franchise networks are never candidates.
 | `city`    | string (optional) | Town, added to the name search                                             |
 | `country` | string (optional) | ISO country of the VAT number (default `IT`)                               |
 | `limit`   | number (optional) | Candidate sites read at most per search (1–5, default 3)                   |
+| `by`      | array (optional)  | Searches to run: `vat`, `name` (default both). Yahoo refuses after some 100 searches: a batch passes `["vat"]` |
 | `engines` | string (optional) | Engines for every query                                                     |
 | `formats` | array (optional)  | Per site: `emails`, `phoneNumbers`, `vatNumbers` (default all), `links`   |
 

@@ -12,7 +12,10 @@
 //
 // Measured 2026-12-23 on Italian estate agencies whose site was known: Yahoo with the trading
 // name and the town put the site first for 6 of 12; the quoted VAT number on SearXNG's
-// engines found some of the rest.
+// engines found some of the rest. 2026-12-24, on 243 professionals' practices: Yahoo refuses the
+// flat-fee exits after some 100 searches, for hours and at any pace, while the quoted number was
+// answered 235 times out of 235 and found two sites in three of all found. So the number is
+// searched first, and the name only when no site printing it came back.
 //
 // The search and the page fetcher are injected (functions.ts wires the real ones), so this
 // file is pure logic to test.
@@ -33,6 +36,9 @@ const MAX_EXTRA_PAGES = 3;
 export const MAX_SITE_VATS = 3;
 const READ_CONCURRENCY = 3;
 
+export const COMPANY_SEARCHES = ['vat', 'name'] as const;
+export type CompanySearch = (typeof COMPANY_SEARCHES)[number];
+
 export type CompanyParams = {
   name: string;
   vat?: string;
@@ -41,6 +47,8 @@ export type CompanyParams = {
   /** Sites read at most per search (default 3). */
   limit?: number;
   engines?: string;
+  /** Which searches to run (default both): `vat` alone never touches Yahoo. */
+  by?: CompanySearch[];
   formats?: CompanyFormat[];
 };
 
@@ -125,12 +133,12 @@ export function companyQueries(p: CompanyParams): { query: string; engines: stri
   const trading = tradingName(p.name);
   const vat = bareVat(p.vat, p.country);
   const own = (fallback: string | undefined) => p.engines ?? fallback;
-  const qs: { query: string; engines: string | undefined; vatQuery?: string }[] = [
-    { query: [trading, p.city].filter(Boolean).join(' '), engines: own('yahoo-it') },
-  ];
-  if (vat) {
-    qs.push({ query: `"${vat}"`, engines: own(undefined), vatQuery: vat });
-    qs.push({ query: `${trading} partita iva ${vat}`, engines: own('yahoo-it') });
+  const by = p.by ?? COMPANY_SEARCHES;
+  const qs: { query: string; engines: string | undefined; vatQuery?: string }[] = [];
+  if (vat && by.includes('vat')) qs.push({ query: `"${vat}"`, engines: own(undefined), vatQuery: vat });
+  if (by.includes('name')) {
+    qs.push({ query: [trading, p.city].filter(Boolean).join(' '), engines: own('yahoo-it') });
+    if (vat) qs.push({ query: `${trading} partita iva ${vat}`, engines: own('yahoo-it') });
   }
   return qs;
 }
@@ -151,7 +159,10 @@ export const SHARED_SITES = new Set([
   // the professions' councils and directories
   'consiglionazionaleforense.it', 'notariato.it', 'commercialisti.it', 'cng.it', 'awn.it', 'prontopro.it', 'instapro.it', 'houzz.it',
   'archiportale.com', 'archilovers.com', 'archello.com', 'divisare.com', 'avvocato360.it',
+  'legalrank.it', '36geometri.com', 'geometrian.it', 'notai.it', 'notaioa.it', 'edilnet.it',
   // company directories and registries
+  'reteimprese.it', 'firmania.it', 'coobiz.it', 'visurissima.it', 'visura.pro', 'empresite.it', 'cybo.com', 'fourfinance.it',
+  'quotalo.it', 'amministrazionicomunali.it', 'camcom.it', 'anruferauskunft.de', 'money.it',
   'ufficiocamerale.it', 'reportaziende.it', 'informazione-aziende.it', 'paginegialle.it', 'paginebianche.it', 'registroaziende.it',
   'registroimprese.it', 'fatturatoitalia.it', 'atoka.io', 'companyreports.it', 'opencorporates.com', 'cerved.com', 'infocamere.it',
   'kompass.com', 'europages.it', 'europages.com', 'aziende.it', 'icribis.com', 'trovaaziende.it', 'cylex-italia.it', 'misterimprese.it',

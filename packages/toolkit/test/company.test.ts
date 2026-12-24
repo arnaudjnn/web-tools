@@ -71,12 +71,17 @@ describe('tradingName', () => {
 });
 
 describe('companyQueries', () => {
-  it('the name and town on yahoo, then the quoted number, then name + number', () => {
+  it('the quoted number, then the name and town on yahoo, then name + number', () => {
     expect(companyQueries({ name: 'NANI IMMOBILIARE DI NANI CARLO', city: 'PIACENZA', vat: `IT${VAT}` })).toEqual([
-      { query: 'NANI IMMOBILIARE PIACENZA', engines: 'yahoo-it' },
       { query: `"${VAT}"`, engines: undefined, vatQuery: VAT },
+      { query: 'NANI IMMOBILIARE PIACENZA', engines: 'yahoo-it' },
       { query: `NANI IMMOBILIARE partita iva ${VAT}`, engines: 'yahoo-it' },
     ]);
+  });
+  it('`by` picks the searches: the number alone never asks yahoo', () => {
+    const p = { name: 'FARECASA S.R.L.', vat: VAT };
+    expect(companyQueries({ ...p, by: ['vat'] })).toEqual([{ query: `"${VAT}"`, engines: undefined, vatQuery: VAT }]);
+    expect(companyQueries({ ...p, by: ['name'] }).map((q) => q.engines)).toEqual(['yahoo-it', 'yahoo-it']);
   });
   it('without a number only the name; engines override every query', () => {
     expect(companyQueries({ name: 'FARECASA S.R.L.', engines: 'bing' })).toEqual([{ query: 'FARECASA', engines: 'bing' }]);
@@ -136,7 +141,7 @@ describe('findCompanySite', () => {
       },
       { 'AGENZIA IL TIMONE RAPALLO': ['https://www.idealista.it/x', 'https://www.immobiliaretimone.it/', 'https://altro.it/'] },
     );
-    const r = await findCompanySite({ name: 'AGENZIA IL TIMONE S.N.C. DI MAURO CORDANO & C.', vat: VAT, city: 'RAPALLO' }, f);
+    const r = await findCompanySite({ name: 'AGENZIA IL TIMONE S.N.C. DI MAURO CORDANO & C.', vat: VAT, city: 'RAPALLO', by: ['name'] }, f);
     expect(r.match).toMatchObject({
       domain: 'immobiliaretimone.it',
       url: 'https://www.immobiliaretimone.it/contatti',
@@ -156,12 +161,12 @@ describe('findCompanySite', () => {
   it('a failed engine is reported and the next query runs', async () => {
     const f = web(
       { 'https://timone.it/': html(`Timone P.IVA ${VAT}`) },
-      { 'TIMONE': new Error('yahoo: no result blocks on the page'), [`"${VAT}"`]: ['https://timone.it/'] },
+      { [`"${VAT}"`]: new Error('searxng: HTTP 500'), 'TIMONE': ['https://timone.it/'] },
     );
     const r = await findCompanySite({ name: 'TIMONE S.R.L.', vat: VAT }, f);
-    expect(r.queries[0]).toMatchObject({ query: 'TIMONE', results: 0, error: 'yahoo: no result blocks on the page' });
+    expect(r.queries[0]).toMatchObject({ query: `"${VAT}"`, results: 0, error: 'searxng: HTTP 500' });
     expect(r.match?.domain).toBe('timone.it');
-    expect(r.match?.query).toBe(`"${VAT}"`);
+    expect(r.match?.query).toBe('TIMONE');
   });
 
   it('no match without a number, or when no site prints it; dead sites are unreachable', async () => {
@@ -174,7 +179,7 @@ describe('findCompanySite', () => {
 
     const wrong = await findCompanySite({ name: 'TIMONE S.R.L.', vat: VAT }, web(pages, results));
     expect(wrong.match).toBeNull();
-    expect(wrong.queries.map((q) => q.query)).toEqual(['TIMONE', `"${VAT}"`, `TIMONE partita iva ${VAT}`]);
+    expect(wrong.queries.map((q) => q.query)).toEqual([`"${VAT}"`, 'TIMONE', `TIMONE partita iva ${VAT}`]);
   });
 
   it('the quoted number: a result not showing it is never read (engines that ignore quotes)', async () => {
@@ -199,7 +204,7 @@ describe('findCompanySite', () => {
     const junk = ['https://j1.it/', 'https://j2.it/', 'https://j3.it/', 'https://j4.it/'];
     const pages: Record<string, string> = Object.fromEntries(junk.map((u) => [u, html('niente')]));
     pages['https://imi.it/'] = html(`IMI srl P.IVA ${VAT}`);
-    const f = web(pages, { [`${tradingName('I.M.I. S.R.L.')} BERGAMO`]: junk, [`"${VAT}"`]: ['https://imi.it/'] });
+    const f = web(pages, { [`${tradingName('I.M.I. S.R.L.')} BERGAMO`]: ['https://imi.it/'], [`"${VAT}"`]: junk });
     const r = await findCompanySite({ name: 'I.M.I. S.R.L.', vat: VAT, city: 'BERGAMO', limit: 3 }, f);
     expect(r.match?.domain).toBe('imi.it');
     expect(r.candidates.map((c) => c.domain)).toEqual(['j1.it', 'j2.it', 'j3.it', 'imi.it']);

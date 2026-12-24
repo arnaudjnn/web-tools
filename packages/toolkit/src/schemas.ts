@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { COMPANY_FORMATS } from './company.js';
+import { COMPANY_FORMATS, COMPANY_SEARCHES } from './company.js';
 import { FORMATS } from './extract.js';
 
 /**
@@ -63,6 +63,11 @@ export const WebCompanySiteInput = z.object({
   city: z.string().optional().describe('Its town, which narrows the name search ("Rapallo")'),
   country: z.string().length(2).optional().describe('ISO country of the VAT number (default "IT")'),
   limit: z.number().int().min(1).max(5).optional().describe('Candidate sites read at most per search (default 3; up to 3 searches)'),
+  by: z
+    .array(z.enum(COMPANY_SEARCHES))
+    .min(1)
+    .optional()
+    .describe('Which searches to run: "vat" (the quoted number), "name" (default both, the number first). Yahoo, which the name uses, refuses after some 100 searches: for a batch pass ["vat"]'),
   engines: z.string().optional().describe('Search engines for every query (default: "yahoo-it" for the name, SearXNG\'s for the quoted VAT number)'),
   formats: z
     .array(z.enum(COMPANY_FORMATS))
