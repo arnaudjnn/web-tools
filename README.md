@@ -225,7 +225,7 @@ Returns `{ status, url, mode, results }` — one entry per script, in order.
 
 ### `web_crawl`
 
-Crawl one or more URLs sequentially through the same pipeline as `web_fetch`
+Crawl one or more URLs, four at a time and answered in order, through the same pipeline as `web_fetch`
 (fetch + markdown render per URL) and return one payload.
 
 | Parameter     | Type                | Description                                            |

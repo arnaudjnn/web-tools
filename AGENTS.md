@@ -30,9 +30,13 @@ lives here is the map, the benchmark that shaped the architecture, and the traps
   (residential either way; never from the Tools process).
 - `sidecar.ts` is the one HTTP client for both sidecars, with a circuit breaker
   that trips **only** on unreachable (ENOTFOUND/ECONNREFUSED/…), 60 s, never on a
-  timeout or HTTP error. It never reuses a socket (`sidecarDispatcher`, keep-alive off): a pooled
-  socket a restarted replica had closed failed forms as `UND_ERR_SOCKET`. No retries anywhere (forms: a lost response may hide a
-  submission). Client aborts: Scrapling timeout+25 s, Camoufox +30 s, forms +60 s.
+  timeout or HTTP error. Both sidecars **spread**: each call goes to the replica
+  with the fewest in flight, and one that REFUSES the connection (restarting; nothing
+  was sent) is left out for 15 s while the next is asked; only all of them refusing
+  trips the breaker. `web_session` and `web_spa_fetch` are pinned instead (their page
+  lives in one replica's memory), and `web_recycle` goes to the pinned replicas. It never reuses a socket (`sidecarDispatcher`, keep-alive off): a pooled
+  socket a restarted replica had closed failed forms as `UND_ERR_SOCKET`. No retry of a request that may have been sent (forms: a lost
+  response may hide a submission). Client aborts: Scrapling timeout+25 s, Camoufox +30 s, forms +60 s.
 - One result shape: every tool returns an MCP `ToolResult`; `functionMap` wraps
   each in `instrument()` (counts calls/bytes/errors for **every** tool (incl. `web_form_inspect`, `web_agent`), turns a
   throw into `isError`). JSON-native tools (`output:'data'`: search, snapshots,
@@ -42,7 +46,7 @@ lives here is the map, the benchmark that shaped the architecture, and the traps
 - REST validates with the same zod schemas as MCP (`validateParams`): 400
   `{error:'invalid_params', issues}`. SearXNG failures throw (no silent `[]`);
   zero results with `unresponsive_engines` is an error naming them.
-- `web_crawl` is sequential, max 20 URLs, 300 s overall deadline (each fetch's
+- `web_crawl` fetches 4 URLs at a time (answers in order), max 20 URLs, 300 s overall deadline (each fetch's
   timeout shrinks to fit), shaped `{results:[{url,status_code,success,mode,
   renderer,markdown}]}`; a failed or unreached URL is
   `{url,status_code:0,success:false,error}` inside the same array.
@@ -109,15 +113,28 @@ Endpoints: `/fetch` (with `wait_ms`), `/markdown` (`raw|fit`), `/raw`,
 - **Pinned version `scrapling[fetchers]==0.4.14`** — `Response.markdown()` does
   not exist yet; the render path uses the Convertor internals. `markdownify==1.2.3`
   is a hard dep of `/markdown`; `httpx==0.28.1` of `/raw`.
+- **Runs are coroutines, never threads** (`pool.py`, on `AsyncStealthySession`): one
+  Chromium per mode, `FAST_SLOTS` 4 / `STEALTH_SLOTS` 3 / `SOLVE_SLOTS` 1 pages at a
+  time. The one-thread executors before it could not cancel: a job past its deadline
+  kept its slot or its place in the queue. Measured 2026-12-23 over 3 h: 250
+  `hard deadline exceeded [fast]`, web_fetch p90 82 s against a 1.7 s median, and one
+  Turnstile solve looping 35+ min on the `solve` slot. Same load, real Chromium, 3 dead
+  sites then 10 good pages: 0/10 answered before, 10/10 in 0.4 s after. Do not bring
+  back a thread around a browser here.
 - **One deadline per request** (timeout + 20 s slack; clients abort at +25 s),
-  escalation included: `/fetch` gives the solve retry only what is left
-  (`escalation_budget_ms`, none under 10 s). Two runs of timeout+20 s each used
-  to outlast the client. `_execute` tracks `_inflight`; `/healthz` reports
-  `busy_age_s` — a mode busy >150 s is a wedge.
+  escalation included, and the run is cancelled at it. A slot is waited for 15 s at
+  most, then `503 busy` sends the toolkit to Camoufox. An escalation gets what is left,
+  30 s at most: Scrapling's solver has no limit of its own.
+- **`retries=1` on every session.** Scrapling's default runs a failing page 3 times,
+  each with the full timeout. `_fetch_page` retries once, and only a connection dropped
+  within 10 s.
+- A page error keeps the browser (others are using it). It is retired when it died, when
+  a run ignores its cancellation, after 3 overruns in a row or after 500 runs.
+- `/static` does not verify certificates, like the browser sessions
+  (`ignore_https_errors`): small sites with an expired one used to cost a render.
 - `timeout_ms` above `MAX_FETCH_MS` (90000) is a 422 on every endpoint, not a
   silent `min()`.
-- Action errors return **400 without discarding the session** (the session is
-  fine; the page lied).
+- Action errors return **400** (the page lied; the browser is fine).
 - `NEVER_ESCALATE_HOSTS=("trustpilot.com",)` — escalation there cannot win and
   costs the worker. `SOLVE_HOSTS` is empty on purpose; a host only enters it when
   SOLVE is proven to *clear* the challenge, not merely when FAST is refused.
@@ -179,6 +196,9 @@ The Italian-residential browser: `/render`, `/eval`, `/screenshot`, `/spa-fetch`
   matches `cannot switch to a different thread` (fresh thread + one retry).
   Without that, every later render 502s and the toolkit silently falls back to
   the wrong-country exit — observed live 2026-09-27.
+- **A render waits 20 s for the thread, then 503** (`RENDER_QUEUE_S`; `/eval` and
+  `/bytes`, which have no fallback, wait their own timeout). A job that never started
+  is cancelled, so no page is rendered for a caller that left.
 - **`web_form_inspect` is the agent's first step and is strictly read-only**
   (`form_inspect.py`, mounted with one `register()` call in `app.py`; its
   file is in the Dockerfile `COPY` list). Its guard aborts EVERY mutating

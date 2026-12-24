@@ -20,7 +20,7 @@ afterEach(() => {
 });
 
 describe('web_crawl', () => {
-  it('is sequential, in order, and renders through the sidecar when it is up', async () => {
+  it('answers in order, and renders through the sidecar when it is up', async () => {
     const calls = fakeSidecars({
       scrapling: (p, b) => (p === '/fetch' ? page(b.url) : { json: { markdown: `md of ${b.url}` } }),
     });
@@ -30,10 +30,10 @@ describe('web_crawl', () => {
       { url: 'https://a.com/', status_code: 200, success: true, mode: 'fast', renderer: 'scrapling', markdown: 'md of https://a.com/' },
       { url: 'https://b.com/', status_code: 200, success: true, mode: 'fast', renderer: 'scrapling', markdown: 'md of https://b.com/' },
     ]);
-    expect(calls.map((c) => `${c.path} ${c.body.url}`)).toEqual([
-      '/fetch https://a.com/', '/markdown https://a.com/', '/fetch https://b.com/', '/markdown https://b.com/',
+    expect(calls.map((c) => `${c.path} ${c.body.url}`).sort()).toEqual([
+      '/fetch https://a.com/', '/fetch https://b.com/', '/markdown https://a.com/', '/markdown https://b.com/',
     ]);
-    expect(calls[1]!.body).toMatchObject({ filter: 'fit', css_selector: '.keep' });
+    expect(calls.find((c) => c.path === '/markdown')!.body).toMatchObject({ filter: 'fit', css_selector: '.keep' });
   });
 
   it('a blocked or empty page is success:false; all failing makes the call isError', async () => {
@@ -56,23 +56,25 @@ describe('web_crawl', () => {
         return p === '/fetch' ? page(b.url) : { json: { markdown: 'md' } };
       },
     });
-    const urls = ['https://1.com/', 'https://2.com/', 'https://3.com/'];
-    const r = await functionMap.web_crawl({ urls, timeout_ms: 90_000 });
-    const fetches = calls.filter((c) => c.path === '/fetch');
-    // 300 s budget − 30 s client overhead: 90 s, then min(90, 300−120−30=150) = 90 s,
-    // then 300−240−30 = 30 s left.
-    expect(fetches.map((c) => c.body.timeout_ms)).toEqual([90_000, 90_000, 30_000]);
-    expect(bodyOf(r).results.map((x: { success: boolean }) => x.success)).toEqual([true, true, true]);
-
-    vi.setSystemTime(new Date('2026-10-01T00:00:00Z'));
-    calls.length = 0;
-    const late = await functionMap.web_crawl({ urls: [...urls, 'https://4.com/'], timeout_ms: 90_000 });
-    const results = bodyOf(late).results;
-    expect(results[3]).toEqual({
+    // The clock moves as each fetch is answered, so the first four start together at 0 s
+    // and the rest find 480 s gone.
+    const urls = Array.from({ length: 5 }, (_, i) => `https://${i}.com/`);
+    const { results } = bodyOf(await functionMap.web_crawl({ urls, timeout_ms: 90_000 }));
+    const asked = calls.filter((c) => c.path === '/fetch').map((c) => c.body.timeout_ms);
+    expect(Math.max(...asked)).toBe(90_000);
+    expect(asked.length).toBeLessThan(5);
+    expect(results.map((x: { url: string }) => x.url)).toEqual(urls);
+    expect(results[4]).toEqual({
       url: 'https://4.com/', status_code: 0, success: false,
       error: 'scrapling: deadline exceeded before the fetch could start; camoufox: deadline exceeded before the fetch could start',
     });
-    expect(calls.filter((c) => c.path === '/fetch')).toHaveLength(3);
+
+    // 300 s budget − 210 s gone − 30 s client overhead = 60 s left for this one.
+    calls.length = 0;
+    const start = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValueOnce(start - 210_000);
+    await functionMap.web_crawl({ urls: ['https://last.com/'], timeout_ms: 90_000 });
+    expect(calls[0]!.body.timeout_ms).toBe(60_000);
     expect(CRAWL_DEADLINE_MS).toBe(300_000);
   });
 });

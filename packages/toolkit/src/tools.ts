@@ -108,7 +108,7 @@ export const tools: ToolDefinition[] = [
   {
     name: 'web_crawl',
     description:
-      'Crawl one or more URLs sequentially and return one payload whose `results` array ' +
+      'Crawl one or more URLs, a few at a time, and return one payload whose `results` array ' +
       'holds {url, status_code, success, markdown} per URL (Firecrawl\'s batch scrape); ' +
       '`formats` adds links, emails, phoneNumbers or vatNumbers per URL',
     parameters: WebCrawlInput,

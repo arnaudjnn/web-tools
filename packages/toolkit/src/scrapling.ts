@@ -75,6 +75,8 @@ export const scrapling = createSidecar({
       `[scrapling] unreachable (${reason}); skipping it for 60s. Fetches and captures ` +
         'fall back to Camoufox, markdown renders locally.',
     ),
+  // Every endpoint is stateless: each call goes to the least busy replica.
+  spread: true,
 });
 
 const post = <T>(path: string, body: unknown, timeoutMs: number) =>

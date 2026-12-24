@@ -101,6 +101,27 @@ describe('web_crawl', () => {
   });
 });
 
+describe('web_crawl concurrency', () => {
+  it('fetches a few URLs at once and answers in the order asked', async () => {
+    let now = 0;
+    let most = 0;
+    fakeSidecars({});
+    vi.stubGlobal('fetch', vi.fn(async (input: URL, init: RequestInit) => {
+      const { url } = JSON.parse(String(init.body)) as { url: string };
+      if (new URL(input).pathname === '/markdown') return Response.json({ markdown: 'md' });
+      most = Math.max(most, ++now);
+      // The first URL is the slowest, so completion order is not the asked order.
+      await new Promise((r) => setTimeout(r, url.endsWith('/0') ? 30 : 5));
+      now--;
+      return Response.json(scraplingPage(url).json);
+    }));
+    const urls = Array.from({ length: 10 }, (_, i) => `https://example.com/${i}`);
+    const { results } = bodyOf(await functionMap.web_crawl({ urls }));
+    expect(results.map((r: { url: string }) => r.url)).toEqual(urls);
+    expect(most).toBe(4);
+  });
+});
+
 describe('captures', () => {
   it('web_screenshot returns MCP image content, and keeps both errors', async () => {
     fakeSidecars({ scrapling: () => ({ json: { status: 200, url: 'https://example.com/', mode: 'fast', b64: 'iVBOR' } }) });

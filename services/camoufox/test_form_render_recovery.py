@@ -1,6 +1,8 @@
 """Render-browser recovery: the dead browser is closed on its own thread
 (never leaked), and repeated recoveries shed the process for a clean restart."""
 import asyncio
+import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -33,6 +35,27 @@ class RenderRecoveryTests(unittest.TestCase):
             self.assertEqual(self.run_render(job), "ok")
         self.assertEqual(closed, [dead])          # closed, not leaked
         self.assertIsNone(app._render_cm)
+
+    def test_a_render_nobody_waits_for_is_never_run(self):
+        release, ran = threading.Event(), []
+
+        async def go():
+            first = asyncio.create_task(app._run_render(lambda: release.wait(5)))
+            await asyncio.sleep(0.02)
+            with self.assertRaises(app.HTTPException) as e:
+                await app._run_render(lambda: ran.append("late"), queue_s=0.05)
+            release.set()
+            await first
+            await app._run_render(lambda: ran.append("next"))
+            return e.exception
+
+        self.assertEqual(asyncio.run(go()).status_code, 503)
+        self.assertEqual(ran, ["next"])
+
+    def test_a_started_render_outlives_the_queue_limit(self):
+        async def go():
+            return await app._run_render(lambda: time.sleep(0.1) or "ok", queue_s=0.02)
+        self.assertEqual(asyncio.run(go()), "ok")
 
     def test_other_errors_are_not_recovered(self):
         def job():
@@ -73,7 +96,8 @@ class RenderRecoveryTests(unittest.TestCase):
                 return await app._run_render(job)
 
         self.assertEqual(asyncio.run(go()), "ok")
-        self.assertEqual(scheduled, [(3.0, (1,))])
+        # The queue limit arms timers on the same loop; only the shed is asserted.
+        self.assertEqual([s for s in scheduled if s[0] == 3.0], [(3.0, (1,))])
 
 
 if __name__ == "__main__":

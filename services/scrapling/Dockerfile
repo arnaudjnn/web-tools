@@ -43,7 +43,7 @@ RUN python -m venv /opt/agent-venv \
 ENV AGENT_PYTHON=/opt/agent-venv/bin/python \
     AGENT_PROFILE_DIR=/tmp/web-agent-profile
 
-COPY app.py agent.py agent_runner.py ./
+COPY app.py pool.py agent.py agent_runner.py ./
 
 # WORKERS=1. Each worker lazily builds up to one browser PER MODE (fast /
 # stealth / solve), so the worst case is WORKERS * 3 live Chromium instances.
@@ -56,10 +56,9 @@ COPY app.py agent.py agent_runner.py ./
 # fell back to the datacenter IP. The earlier sizing note reasoned about ~300MB
 # per browser and missed that the binding limit here is threads/PIDs.
 #
-# The parallelism lost is smaller than it looks: each mode already serialises on
-# its own single-slot executor, so a second worker only helped when two requests
-# of the SAME mode overlapped. Scale with replicas instead — a replica is a fresh
-# container with its own budget, which is what the Camoufox service does.
+# Parallelism comes from pages, not processes: each mode's browser serves several at
+# once (pool.py, FAST_SLOTS / STEALTH_SLOTS / SOLVE_SLOTS). Beyond that, scale with
+# replicas — a replica is a fresh container with its own thread budget.
 # No PORT default on purpose. The bind and the URL that reaches it have to come
 # from ONE source of truth, and that source is the Railway variable.
 #
@@ -74,9 +73,4 @@ EXPOSE 8000
 # (so an IPv6-only bind returns 502), and Railway's private DNS for
 # *.railway.internal returns both A and AAAA records so sibling services
 # can still reach us over the private network.
-#
-# --workers ${WORKERS} runs N independent Python processes, each owning
-# one StealthySession lazily on first request. Patchright's sync API
-# can't coexist with FastAPI's asyncio loop in the same process, so
-# parallelism is achieved across processes rather than within.
 CMD ["sh", "-c", ": \"${PORT:?PORT must be set — this image has no default, so a missing Railway variable fails here instead of silently handing callers a portless URL}\" && exec uvicorn app:app --host 0.0.0.0 --port ${PORT} --workers ${WORKERS}"]

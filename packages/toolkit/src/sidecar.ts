@@ -9,10 +9,13 @@
 // sidecar (or the local markdown renderer) without paying a dial per call.
 // The cooldown is short on purpose: every minute open is a minute degraded.
 //
-// No retries here, ever. A form submission behind a lost response may still
-// have happened, so retrying belongs to callers that know their request is
-// idempotent — and none of the current ones need it.
+// No retries of a request that may have been sent, ever: a form submission
+// behind a lost response may still have happened. The one thing tried again is a
+// connection a replica REFUSED (it is restarting): nothing left this process, so
+// a spreading client asks the next replica, and the breaker trips only when every
+// replica refuses.
 
+import { resolve4, resolve6 } from 'node:dns/promises';
 import { sidecarDispatcher } from './http.js';
 
 export class SidecarError extends Error {
@@ -62,24 +65,42 @@ export const BREAKER_COOLDOWN_MS = 60_000;
 // fetch resolves once and keeps reusing that connection, so every call landed
 // on the FIRST replica (2026-10-05: 4 parallel forms on 2 replicas queued on
 // one; the other sat idle). A spreading client resolves the host itself and
-// sends each call to the replica with the fewest calls in flight.
+// sends each call to the replica with the fewest calls in flight, leaving out
+// the ones that refused a connection within the last REPLICA_DOWN_MS.
 const SPREAD_DNS_TTL_MS = 30_000;
+const REPLICA_DOWN_MS = 15_000;
+const downUntil = new Map<string, number>();
+const isUp = (ip: string) => (downUntil.get(ip) ?? 0) <= Date.now();
 const spreadCache = new Map<string, { at: number; ips: string[] }>();
 const inFlight = new Map<string, number>();
 
-async function replicaIps(host: string): Promise<string[]> {
+// One lookup at a time per host. A failed one keeps the last addresses known: an
+// empty answer would send a pinned call to a replica that does not hold its state.
+const lookups = new Map<string, Promise<string[]>>();
+
+function replicaIps(host: string): Promise<string[]> | string[] {
   const hit = spreadCache.get(host);
   if (hit && Date.now() - hit.at < SPREAD_DNS_TTL_MS) return hit.ips;
+  let lookup = lookups.get(host);
+  if (!lookup) {
+    lookup = resolveIps(host)
+      .then((ips) => {
+        if (ips.length) spreadCache.set(host, { at: Date.now(), ips });
+        return ips.length ? ips : (hit?.ips ?? []);
+      })
+      .finally(() => lookups.delete(host));
+    lookups.set(host, lookup);
+  }
+  return lookup;
+}
+
+async function resolveIps(host: string): Promise<string[]> {
   // IPv4 first: the sidecars bind 0.0.0.0, so their AAAA addresses refuse
   // connections (2026-10-05: ECONNREFUSED on every spread call).
-  const dns = await import('node:dns/promises');
-  for (const resolve of [dns.resolve4, dns.resolve6]) {
+  for (const resolve of [resolve4, resolve6]) {
     try {
-      const ips = (await resolve(host)).sort();
-      if (ips.length) {
-        spreadCache.set(host, { at: Date.now(), ips });
-        return ips;
-      }
+      const ips = await resolve(host);
+      if (ips.length) return ips.sort();
     } catch {
       // try the next family
     }
@@ -87,13 +108,23 @@ async function replicaIps(host: string): Promise<string[]> {
   return [];
 }
 
-/** The URL to call and a release(); falls back to the base URL when the host
- *  does not resolve to several replicas (local dev, a single replica). */
-export async function pickReplica(base: string): Promise<{ url: string; release: () => void }> {
+type Target = {
+  url: string;
+  release: () => void;
+  /** Record that this replica refused the connection; true when another one is worth trying. */
+  refused: () => boolean;
+};
+
+const only = (url: string): Target => ({ url, release: () => {}, refused: () => false });
+
+/** The replica to call; the base URL when the host does not resolve to several
+ *  replicas (local dev, a single replica). */
+export async function pickReplica(base: string): Promise<Target> {
   const parsed = new URL(base);
   const ips = parsed.hostname.endsWith('.railway.internal') ? await replicaIps(parsed.hostname) : [];
-  if (ips.length < 2) return { url: base, release: () => {} };
-  const ip = ips.reduce((best, cur) => ((inFlight.get(cur) ?? 0) < (inFlight.get(best) ?? 0) ? cur : best));
+  if (ips.length < 2) return only(base);
+  const up = ips.filter(isUp);
+  const ip = (up.length ? up : ips).reduce((best, cur) => ((inFlight.get(cur) ?? 0) < (inFlight.get(best) ?? 0) ? cur : best));
   inFlight.set(ip, (inFlight.get(ip) ?? 0) + 1);
   parsed.hostname = ip.includes(':') ? `[${ip}]` : ip;
   let released = false;
@@ -104,11 +135,15 @@ export async function pickReplica(base: string): Promise<{ url: string; release:
       released = true;
       inFlight.set(ip, Math.max(0, (inFlight.get(ip) ?? 1) - 1));
     },
+    refused: () => {
+      downUntil.set(ip, Date.now() + REPLICA_DOWN_MS);
+      return ips.some(isUp);
+    },
   };
 }
 
-/** The replica a KEY is pinned to: stateful calls (web_session) must reach the
- *  replica holding their state. A stable hash over the sorted replica IPs, so
+/** The replica a KEY is pinned to: stateful calls (web_session, web_spa_fetch) must
+ *  reach the replica holding their state. A stable hash over the sorted replica IPs, so
  *  the pin holds while the replica set does; when it changes, the session is
  *  simply not found there and the caller starts a new one. */
 export async function pickReplicaFor(base: string, key: string): Promise<string> {
@@ -126,6 +161,8 @@ export async function pickReplicaFor(base: string, key: string): Promise<string>
 export function resetSpread(): void {
   spreadCache.clear();
   inFlight.clear();
+  downUntil.clear();
+  lookups.clear();
 }
 
 export type SidecarClient = {
@@ -164,28 +201,37 @@ export function createSidecar(opts: {
         throw opts.error(`${name} ${path} skipped: breaker open (unreachable within the last ${BREAKER_COOLDOWN_MS / 1000}s)`);
       }
 
-      const target = callOpts?.affinity
-        ? { url: await pickReplicaFor(base, callOpts.affinity), release: () => {} }
-        : opts.spread ? await pickReplica(base) : { url: base, release: () => {} };
+      const signal = AbortSignal.timeout(clientTimeoutMs);
+      let target: Target;
       let response: Response;
-      try {
-        response = await fetch(new URL(path, target.url), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-          signal: AbortSignal.timeout(clientTimeoutMs),
-          dispatcher: sidecarDispatcher,
-        } as RequestInit);
-      } catch (err) {
-        const reason = err instanceof Error ? err.message : String(err);
-        const cause = (err as { cause?: { code?: string } }).cause?.code;
-        if (isUnreachable(err)) {
-          const firstTrip = available();
-          openUntil = Date.now() + BREAKER_COOLDOWN_MS;
-          if (firstTrip) opts.onTrip?.(cause ? `${reason} (${cause})` : reason);
+      for (;;) {
+        // A pinned call has one possible replica; its restart must not cut off
+        // the others through the breaker, so it is reported and nothing more.
+        const pinned = callOpts?.affinity ? await pickReplicaFor(base, callOpts.affinity) : undefined;
+        target = pinned ? only(pinned) : opts.spread ? await pickReplica(base) : only(base);
+        try {
+          response = await fetch(new URL(path, target.url), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+            signal,
+            dispatcher: sidecarDispatcher,
+          } as RequestInit);
+          break;
+        } catch (err) {
+          target.release();
+          const reason = err instanceof Error ? err.message : String(err);
+          const cause = (err as { cause?: { code?: string } }).cause?.code;
+          if (isUnreachable(err)) {
+            if (target.refused()) continue;
+            if (!pinned || pinned === base) {
+              const firstTrip = available();
+              openUntil = Date.now() + BREAKER_COOLDOWN_MS;
+              if (firstTrip) opts.onTrip?.(cause ? `${reason} (${cause})` : reason);
+            }
+          }
+          throw opts.error(`${name} ${path} unreachable: ${reason}${cause ? ` (${cause})` : ''}`);
         }
-        target.release();
-        throw opts.error(`${name} ${path} unreachable: ${reason}${cause ? ` (${cause})` : ''}`);
       }
 
       try {

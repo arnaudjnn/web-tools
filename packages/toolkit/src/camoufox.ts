@@ -18,6 +18,8 @@ export const camoufox = createSidecar({
   error: (m, s, d) => new CamoufoxError(m, s, d),
   onTrip: (reason) =>
     log(`[camoufox] unreachable (${reason}); skipping it for 60s. Fetches fall back to Scrapling.`),
+  // Renders are serial per replica: spread them. Stateful calls pass an affinity.
+  spread: true,
 });
 
 const call = <T>(path: string, body: Record<string, unknown>, clientTimeoutMs: number) =>
@@ -318,7 +320,12 @@ export function camoufoxSpaFetch(params: {
   // times on top of that, so this needs a much longer client budget than a
   // plain render.
   const timeoutMs = params.timeoutMs ?? 180_000;
-  return call<CamoufoxSpaFetch>(
+  // The warmed page lives in ONE replica's memory. Unpinned, most calls landed on a
+  // replica that had to warm its own (2026-12-23: 12 warm-ups in 53 min, p90 34 s
+  // against a 1 s median).
+  const affinity = `spa:${params.baseUrl}${params.warmPath ?? '/'}`;
+  warmedPages.add(affinity);
+  return camoufox.post<CamoufoxSpaFetch>(
     '/spa-fetch',
     {
       base_url: params.baseUrl,
@@ -332,6 +339,7 @@ export function camoufoxSpaFetch(params: {
       ...(params.maturMaxTries !== undefined ? { mature_max_tries: params.maturMaxTries } : {}),
     },
     timeoutMs,
+    { affinity },
   );
 }
 
@@ -355,7 +363,17 @@ export function camoufoxSession(params: Record<string, unknown> & { session: str
   return camoufox.post<CamoufoxSession>('/session', body, (timeout_ms ?? 180_000) + 30_000, { affinity: params.session });
 }
 
-/** Drop the warmed Akamai session and the render browser (full relaunch). */
-export function camoufoxRecycle(): Promise<{ ok: boolean }> {
-  return call<{ ok: boolean }>('/recycle', {}, 120_000);
+// The affinities of the pages this process has warmed: where a recycle has to go.
+const warmedPages = new Set<string>();
+
+/**
+ * Drop the warmed Akamai session and the render browser (full relaunch), on the
+ * replicas that hold a page warmed from here; on any one when there is none.
+ */
+export async function camoufoxRecycle(): Promise<{ ok: boolean }> {
+  const pins = warmedPages.size ? [...warmedPages] : [undefined];
+  const done = await Promise.all(
+    pins.map((affinity) => camoufox.post<{ ok: boolean }>('/recycle', {}, 120_000, { affinity })),
+  );
+  return { ...done[0], ok: done.every((r) => r.ok) };
 }

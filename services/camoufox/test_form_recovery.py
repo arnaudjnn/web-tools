@@ -38,7 +38,13 @@ def _install_stubs():
         middleware = _decorator
 
     fastapi.FastAPI = _App
-    fastapi.HTTPException = type("HTTPException", (Exception,), {})
+
+    class HTTPException(Exception):
+        def __init__(self, status_code=500, detail=None):
+            super().__init__(f"{status_code}: {detail}")
+            self.status_code, self.detail = status_code, detail
+
+    fastapi.HTTPException = HTTPException
 
     responses = _stub_module("fastapi.responses")
     responses.JSONResponse = object

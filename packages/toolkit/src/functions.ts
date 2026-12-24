@@ -295,23 +295,31 @@ export async function web_html(params: z.infer<typeof WebHtmlInput>): Promise<To
   });
 }
 
+// URLs of one web_crawl fetched at once: one Scrapling replica's page slots, so a
+// crawl cannot take every slot from the other callers.
+const CRAWL_CONCURRENCY = 4;
+
 /**
- * Sequential, one fetch + one render per URL, in the caller's order. Both
- * sidecars serialise per browser mode anyway, so concurrency would only
- * shuffle the queue. A failed or skipped URL is reported in its own slot.
+ * One fetch + one render per URL, CRAWL_CONCURRENCY at a time; results keep the
+ * caller's order. A failed or skipped URL is reported in its own slot.
  */
 export async function web_crawl(params: z.infer<typeof WebCrawlInput>): Promise<ToolResult> {
   const deadlineAt = Date.now() + CRAWL_DEADLINE_MS;
-  const results: Array<Record<string, unknown>> = [];
-  for (const url of params.urls) {
+  const crawlOne = async (url: string): Promise<Record<string, unknown>> => {
     try {
       const page = await fetchPage(url, { timeoutMs: params.timeout_ms ?? 60_000, deadlineAt, staticFirst: !!params.formats });
-      results.push(await pageResult(url, page, params.formats ?? ['markdown'], params.css_selector));
+      return await pageResult(url, page, params.formats ?? ['markdown'], params.css_selector);
     } catch (err) {
       log(`web_crawl: ${url} failed:`, errMsg(err));
-      results.push({ url, status_code: 0, success: false, error: errMsg(err) });
+      return { url, status_code: 0, success: false, error: errMsg(err) };
     }
-  }
+  };
+  const results = new Array<Record<string, unknown>>(params.urls.length);
+  let next = 0;
+  const worker = async () => {
+    for (let i = next++; i < params.urls.length; i = next++) results[i] = await crawlOne(params.urls[i]!);
+  };
+  await Promise.all(Array.from({ length: CRAWL_CONCURRENCY }, worker));
   return json({ results }, results.every((r) => r.success !== true));
 }
 

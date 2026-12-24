@@ -10,7 +10,6 @@ POST /screenshot { url, mode?, full_page?, wait_ms?, timeout_ms? }        → { 
 POST /pdf        { url, html?, wait_ms?, timeout_ms?, format?, landscape? } → { status, url, b64 }
 POST /eval       { url, scripts, mode?, wait_ms?, timeout_ms? }           → { status, url, results }
 GET  /healthz    → also reports busy_age_s: submission age of in-flight runs per mode.
-                   A slot whose age keeps growing is a wedged driver — see _execute.
 
 Markdown lives here because it is pure CPU: Scrapling's own Convertor (noise-tag
 strip + prompt-injection sanitize + markdownify), then a urljoin pass so relative
@@ -39,8 +38,7 @@ functionally, because solve_cloudflare is not free and not always bounded:
   - ~2x latency on ordinary pages (gorgias.com 1.9s → 4.0s, HN 0.7s → 1.4s).
   - On a challenge it CANNOT solve it hangs for the entire timeout rather than
     failing fast — measured `Locator.bounding_box: Timeout 120000ms exceeded`
-    on a site FAST rejects in 0.3s. Each mode owns a single-slot executor, so
-    one such page would block every other request for that mode in this worker.
+    on a site FAST rejects in 0.3s — hence MAX_ESCALATION_MS.
 So we pay for solving only when we see a challenge: an auto-routed request that
 comes back looking challenged is retried once in SOLVE (see `escalated`).
 
@@ -57,13 +55,12 @@ each is its own session, built lazily.
 Threading model
 ---------------
 - uvicorn --workers N forks N independent Python processes.
-- Each worker lazily builds at most one session PER MODE it actually sees, so a
-  worker that only serves FAST pays for one browser, not three.
-- Each mode gets its own single-slot ThreadPoolExecutor: Patchright's greenlet
-  plumbing requires every call for a session to stay on one OS thread, and a
-  shared executor would serialise unrelated modes behind each other.
-- Worst case per worker is 3 browsers, so WORKERS is deliberately lower than it
-  would be for a single-session service. Budget ~200-300MB per live browser.
+- Each mode has one Chromium with a few page slots (pool.py), built on first use
+  (FAST and STEALTH are prewarmed), so a mode nobody asks for costs nothing.
+- Everything runs on the one asyncio loop: a run past its deadline is cancelled,
+  which closes its page and frees its slot. Nothing keeps working for a caller
+  that has gone.
+- Worst case per worker is 3 browsers. Scale pages with *_SLOTS, then replicas.
 """
 
 from __future__ import annotations
@@ -76,17 +73,17 @@ import logging
 import os
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
 from enum import Enum
-from functools import partial
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 from urllib.parse import urljoin, urlsplit
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from scrapling.engines.toolbelt.proxy_rotation import ProxyRotator
-from scrapling.fetchers import StealthySession
+from scrapling.fetchers import AsyncStealthySession
+
+from pool import BrowserPool, Busy, Overrun
 
 
 PROXY_URL = os.environ.get("PROXY_URL", "")
@@ -172,8 +169,7 @@ STEALTH_HOSTS = ("linkedin.com", "web.archive.org")
 # Camoufox, which renders the full page behind a forced 20s wait.
 #
 # Before adding a host, confirm SOLVE actually CLEARS it — not merely that FAST is
-# refused. An unsolvable challenge here costs the full MAX_FETCH_MS per request and
-# blocks the solve executor behind it.
+# refused. An unsolvable challenge here costs the full MAX_FETCH_MS per request.
 SOLVE_HOSTS: tuple[str, ...] = ()
 
 # Hosts that must NEVER be escalated to SOLVE, even when the response looks like
@@ -189,24 +185,39 @@ SOLVE_HOSTS: tuple[str, ...] = ()
 NEVER_ESCALATE_HOSTS: tuple[str, ...] = ("trustpilot.com",)
 
 
-# Hard ceiling on any browser run. The challenge solver can block well past its
-# own deadline (measured `Locator.bounding_box: Timeout 120000ms exceeded`), and
-# each mode has a single-slot executor — so one unbounded run stalls every later
-# request for that mode. Requests above it are REJECTED (422), not silently
-# capped: the toolkit schemas use the same number (MAX_FETCH_TIMEOUT_MS, kept
-# equal by a test).
+# Hard ceiling on any browser run. Requests above it are REJECTED (422), not silently
+# capped: the toolkit schemas use the same number (MAX_FETCH_TIMEOUT_MS, kept equal
+# by a test).
 MAX_FETCH_MS = 90_000
 
-# Slack on top of a request's timeout_ms before its hard deadline fires: queue
-# wait (a single-slot executor can sit behind one slow job) plus transport. ONE
-# deadline per request, escalation included. The toolkit client aborts at
-# timeout+25s, so this MUST stay below 25s — otherwise the caller sees an
-# aborted socket instead of the honest answer produced here.
+# Slack on top of a request's timeout_ms before its hard deadline fires: the wait for
+# a page slot (QUEUE_WAIT_S at most) plus teardown and transport. ONE deadline per
+# request, escalation included. The toolkit client aborts at timeout+25s, so this
+# MUST stay below 25s — otherwise the caller sees an aborted socket instead of the
+# honest answer produced here.
 HARD_DEADLINE_SLACK_S = 20
+
+# How long a request may wait for a page slot. Shorter than the slack, so a run that
+# does start always has its whole timeout_ms; past it the answer is a 503 and the
+# toolkit goes to Camoufox instead of queueing here.
+QUEUE_WAIT_S = 15
+
+# Pages open at once, per mode. Threads, not memory, are the container's limit (see
+# the Dockerfile), and pages of one browser are far cheaper than browsers.
+SLOTS = {
+    "fast": int(os.environ.get("FAST_SLOTS", "4")),
+    "stealth": int(os.environ.get("STEALTH_SLOTS", "3")),
+    "solve": int(os.environ.get("SOLVE_SLOTS", "1")),
+}
 
 # An escalation is only attempted when at least this much browser time is left
 # inside the request's deadline; less cannot plausibly clear a challenge.
 MIN_ESCALATION_MS = 10_000
+
+# And never more than this. Scrapling's solver has no limit of its own: on a managed
+# Turnstile it clicks and waits ~10 s, then starts again, for as long as it is let.
+# Three rounds are enough to know.
+MAX_ESCALATION_MS = 30_000
 
 
 def _host_matches(host: str, suffixes: tuple[str, ...]) -> bool:
@@ -250,47 +261,27 @@ def looks_like_challenge(status: int, html: str) -> bool:
     return any(marker in lowered for marker in _CHALLENGE_MARKERS)
 
 
-_executors: dict[Mode, ThreadPoolExecutor] = {
-    m: ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"scrapling-{m.value}")
-    for m in Mode
-}
-_sessions: dict[Mode, StealthySession] = {}
+def _open_session(mode: Mode) -> AsyncStealthySession:
+    """This mode's browser session, not started yet (pool.py starts and closes it).
 
-# Submission timestamps of runs that have been handed to an executor but have not
-# completed — INCLUDING time spent queued behind a single-slot slot's current job.
-# This is the observability for the one failure mode no timeout reaches: a driver
-# that never returns. asyncio.wait gives the CALLER its deadline, but the thread
-# keeps running, so healthz reports the oldest age per mode and a slot that keeps
-# growing is a wedged driver rather than a busy one. See _execute.
-_inflight: dict[Mode, list[float]] = {}
-
-
-def _ensure_session_in_worker(mode: Mode) -> StealthySession:
-    """Build this mode's session lazily, inside its own worker thread."""
-    session = _sessions.get(mode)
-    if session is not None:
-        return session
-
+    retries=1: Scrapling's default runs a failing page three times, each with the full
+    timeout. The one retry worth having is in _fetch_page. max_pages is Scrapling's own
+    pool, kept out of the way: pool.py does the limiting.
+    """
+    options: dict[str, Any] = {"headless": True, "solve_cloudflare": mode is Mode.SOLVE, "retries": 1, "max_pages": 50}
     if mode is Mode.STEALTH:
         proxy = parse_proxy(PROXY_URL)
         if proxy is None:
             raise RuntimeError(
                 "PROXY_URL must be set as http://user:pass@host:port for mode=stealth"
             )
-        s = StealthySession(
-            headless=True,
-            solve_cloudflare=False,
-            proxy_rotator=ProxyRotator(proxies=[proxy]),
-        )
-    elif mode is Mode.SOLVE:
-        s = StealthySession(headless=True, solve_cloudflare=True)
-    else:
-        s = StealthySession(headless=True, solve_cloudflare=False)
+        options["proxy_rotator"] = ProxyRotator(proxies=[proxy])
+    return AsyncStealthySession(**options)
 
-    s.__enter__()
-    _sessions[mode] = s
-    log.info("session initialised pid=%d mode=%s", os.getpid(), mode.value)
-    return s
+
+_pools: dict[Mode, BrowserPool] = {
+    m: BrowserPool(m.value, lambda m=m: _open_session(m), SLOTS[m.value], QUEUE_WAIT_S) for m in Mode
+}
 
 
 def parse_proxy(url: str):
@@ -307,54 +298,26 @@ def parse_proxy(url: str):
     }
 
 
-def _discard_session(mode: Mode) -> None:
-    """Tear down a mode's session so the next request builds a fresh one.
+# A connection the network dropped, worth one more try when it failed at once. A
+# timeout is not: the site had its chance, and the caller's time is finite.
+_TRANSIENT = re.compile(
+    r"ERR_(CONNECTION_(RESET|CLOSED)|EMPTY_RESPONSE|NETWORK_CHANGED|TUNNEL_CONNECTION_FAILED|PROXY_CONNECTION_FAILED|HTTP2_PROTOCOL_ERROR)"
+)
+RETRY_WITHIN_S = 10
 
-    A raised fetch does not leave a usable session behind: Patchright's sync API
-    is driven from this one pinned thread, and once a call blows up mid-flight the
-    driver can be left in a state where every subsequent fetch on that session
-    hangs instead of erroring. Observed exactly that after Scrapling raised "No
-    Cloudflare challenge found" — the service kept accepting connections and
-    answering nothing, so callers saw an 85s timeout rather than a failure, and
-    the whole sidecar looked dead while the process was fine.
 
-    So an error always costs us the session, never the worker.
-    """
-    session = _sessions.pop(mode, None)
-    if session is None:
-        return
+async def _fetch_page(session: Any, url: str, **options: Any) -> Any:
+    started = time.monotonic()
     try:
-        session.__exit__(None, None, None)
-    except Exception as e:  # noqa: BLE001 - teardown must not mask the real error
-        log.warning("discarding %s session raised on close: %s", mode.value, e)
-    log.info("discarded %s session; next request rebuilds it", mode.value)
+        return await session.fetch(url, **options)
+    except Exception as e:
+        if not _TRANSIENT.search(str(e)) or time.monotonic() - started > RETRY_WITHIN_S:
+            raise
+        log.info("retrying once url=%s: %s", url, str(e).splitlines()[0][:120])
+        return await session.fetch(url, **options)
 
 
-def _do_fetch(mode: Mode, req_url: str, network_idle: bool, timeout_ms: int,
-              disable_resources: bool, wait_ms: int = 0) -> dict:
-    """Runs inside this mode's single-thread executor."""
-    session = _ensure_session_in_worker(mode)
-    try:
-        page = session.fetch(
-            req_url,
-            network_idle=network_idle,
-            timeout=timeout_ms,
-            disable_resources=disable_resources,
-            wait=wait_ms,
-        )
-    except Exception:
-        _discard_session(mode)
-        raise
-    return {
-        "status": page.status,
-        "url": page.url,
-        "html": page.html_content,
-        "size": len(page.html_content),
-        "mode": mode.value,
-    }
-
-
-app = FastAPI(title="scrapling-svc", version="1.0.0")
+app = FastAPI(title="scrapling-svc", version="2.0.0")
 
 # POST /agent (web_agent) lives in agent.py; it runs browser-use in its own venv
 # and process, so nothing above this line is shared with it.
@@ -415,40 +378,34 @@ async def _prewarm() -> None:
     warm that fails (no PROXY_URL, for instance) has to degrade to lazy building
     rather than stop the service from serving the modes that do work.
     """
-    loop = asyncio.get_running_loop()
 
     async def warm_all() -> None:
-        # SEQUENTIALLY. Launching two browsers at once from one process fails with
-        # "Racing with another loop to spawn a process" — Patchright cannot spawn
-        # concurrently even from separate executor threads. Warming them in
-        # parallel cost the stealth session on the first attempt at this, which is
-        # the LinkedIn path and the one most worth having warm.
         for mode in PREWARM:
             try:
-                await loop.run_in_executor(_executors[mode], _ensure_session_in_worker, mode)
-                log.info("prewarmed %s", mode.value)
+                await _pools[mode].warm()
             except Exception as e:  # noqa: BLE001 - never fatal
                 log.warning("prewarm %s failed (will build lazily): %s", mode.value, e)
 
-    asyncio.create_task(warm_all())
+    app.state.prewarm = asyncio.create_task(warm_all())
+
+
+@app.on_event("shutdown")
+async def _close_browsers() -> None:
+    await asyncio.gather(*(pool.close() for pool in _pools.values()))
 
 
 @app.get("/healthz")
 def healthz():
-    now = time.monotonic()
     return {
         "ok": True,
         "pid": os.getpid(),
-        "sessions_ready": sorted(m.value for m in _sessions),
+        "sessions_ready": sorted(m.value for m, pool in _pools.items() if pool.ready),
         "proxy_configured": bool(PROXY_URL),
-        # Seconds since submission of the OLDEST unfinished run per mode. A mode
-        # absent here is idle; a mode sitting at hundreds of seconds is wedged
-        # (its driver never returned) and the container needs a restart.
-        "busy_age_s": {
-            m.value: [round(now - ts) for ts in sorted(starts)]
-            for m, starts in _inflight.items()
-            if starts
-        },
+        "slots": {m.value: pool.slots for m, pool in _pools.items()},
+        # Seconds since submission of every unfinished request per mode, oldest first.
+        # A mode absent here is idle. Every request is cancelled at its deadline, so
+        # nothing older than MAX_FETCH_MS + slack should ever show.
+        "busy_age_s": {m.value: ages for m, pool in _pools.items() if (ages := pool.ages())},
     }
 
 
@@ -458,67 +415,40 @@ def _deadline_for(timeout_ms: int) -> float:
 
 
 async def _execute(
-    mode: Mode, timeout_ms: int, fn: Callable[[], dict], deadline: float | None = None
+    mode: Mode, timeout_ms: int, job: Callable[[Any], Awaitable[dict]], deadline: float | None = None
 ) -> dict:
-    """Run fn on mode's single-slot executor with a caller-facing hard deadline.
+    """Run `job(session)` on mode's browser, answered by one hard deadline.
 
     `deadline` (monotonic) defaults to now + timeout + slack; a request that
-    makes several runs (escalation) passes its one deadline to each.
-
-    asyncio.wait bounds the WAIT, not the thread: on timeout the caller gets a
-    504 while the executor keeps running (Python cannot kill a thread). That is
-    deliberate — the alternative is what happened before this existed, when the
-    caller waited forever. The thread's refusal to finish stays observable
-    through healthz `busy_age_s`, which is the signal for a restart.
+    makes several runs (escalation) passes its own to each.
     """
-    loop = asyncio.get_running_loop()
-    fut = loop.run_in_executor(_executors[mode], fn)
-    started = time.monotonic()
-    _inflight.setdefault(mode, []).append(started)
-
-    def _done(_f: asyncio.Future) -> None:
-        starts = _inflight.get(mode)
-        if starts and started in starts:
-            starts.remove(started)
-        if starts == []:
-            _inflight.pop(mode, None)
-
-    fut.add_done_callback(_done)
-    if deadline is None:
-        deadline = _deadline_for(timeout_ms)
-    done, _pending = await asyncio.wait({fut}, timeout=max(0.0, deadline - time.monotonic()))
-    if not done:
-        log.error(
-            "hard deadline exceeded mode=%s timeout_ms=%d (driver may be wedged)",
-            mode.value,
-            timeout_ms,
-        )
+    try:
+        return await _pools[mode].run(job, _deadline_for(timeout_ms) if deadline is None else deadline)
+    except Busy as e:
+        log.warning("busy mode=%s: %s", mode.value, e)
+        raise HTTPException(status_code=503, detail=f"[{mode.value}] busy: {e}")
+    except Overrun:
+        log.error("hard deadline exceeded mode=%s timeout_ms=%d (run cancelled)", mode.value, timeout_ms)
         raise HTTPException(
             status_code=504,
-            detail=(
-                f"[{mode.value}] hard deadline exceeded (timeout_ms={timeout_ms} + "
-                f"{HARD_DEADLINE_SLACK_S}s slack); the browser driver may be wedged "
-                "(healthz busy_age_s)"
-            ),
+            detail=f"[{mode.value}] hard deadline exceeded (timeout_ms={timeout_ms} + {HARD_DEADLINE_SLACK_S}s slack)",
         )
-    return fut.result()
 
 
 async def _run(mode: Mode, req: FetchRequest, timeout_ms: int, deadline: float) -> dict:
-    disable_resources = (
-        req.disable_resources
-        if req.disable_resources is not None
-        else (mode is not Mode.SOLVE)
-    )
-    return await _execute(
-        mode,
-        timeout_ms,
-        partial(
-            _do_fetch, mode, req.url, req.network_idle, timeout_ms,
-            disable_resources, req.wait_ms,
-        ),
-        deadline,
-    )
+    async def job(session: Any) -> dict:
+        page = await _fetch_page(
+            session,
+            req.url,
+            network_idle=req.network_idle,
+            timeout=timeout_ms,
+            disable_resources=req.disable_resources if req.disable_resources is not None else mode is not Mode.SOLVE,
+            wait=req.wait_ms,
+        )
+        html = page.html_content
+        return {"status": page.status, "url": page.url, "html": html, "size": len(html), "mode": mode.value}
+
+    return await _execute(mode, timeout_ms, job, deadline)
 
 
 def escalation_budget_ms(deadline: float, now: float) -> int:
@@ -526,10 +456,11 @@ def escalation_budget_ms(deadline: float, now: float) -> int:
 
     The second run must finish (queue, teardown, transport) before the same
     deadline the first one had, so it gets what is left minus the slack, and
-    nothing at all when that is too little to clear a challenge.
+    nothing at all when that is too little to clear a challenge — and never more
+    than MAX_ESCALATION_MS, because an unsolvable one uses all it is given.
     """
     left = int((deadline - now - HARD_DEADLINE_SLACK_S / 2) * 1000)
-    return left if left >= MIN_ESCALATION_MS else 0
+    return min(left, MAX_ESCALATION_MS) if left >= MIN_ESCALATION_MS else 0
 
 
 @app.post("/fetch", response_model=FetchResponse)
@@ -551,7 +482,7 @@ async def fetch(req: FetchRequest):
     # Only escalate when we chose the mode ourselves — an explicit mode is the
     # caller's decision and we should not silently spend a second fetch on it —
     # and never for a host whose challenge this solver cannot clear (see
-    # NEVER_ESCALATE_HOSTS: solving it wedges the worker, not just the request).
+    # NEVER_ESCALATE_HOSTS).
     host = (urlsplit(req.url).hostname or "").lower()
     if (
         not explicit
@@ -565,14 +496,13 @@ async def fetch(req: FetchRequest):
             return FetchResponse(**data, escalated=False)
         log.info("escalating to solve url=%s (status=%s, %dms)", req.url, data["status"], budget_ms)
         try:
-            solved = await _run(Mode.SOLVE, req, budget_ms, deadline)
+            solved = await _run(Mode.SOLVE, req, budget_ms, time.monotonic() + budget_ms / 1000)
         except Exception as e:
             # Keep the original response rather than turning a usable 403 body
             # into a 502 — the caller can still inspect it. Scrapling raises "No
             # Cloudflare challenge found" here whenever the wall is some other
-            # vendor's, which is common and not fatal; _do_fetch has already
-            # discarded the solve session, so the next attempt starts clean.
-            log.warning("escalation to solve failed url=%s: %s", req.url, e)
+            # vendor's, which is common and not fatal.
+            log.warning("escalation to solve failed url=%s: %s", req.url, getattr(e, "detail", e))
             return FetchResponse(**data, escalated=False)
         return FetchResponse(**solved, escalated=True)
 
@@ -671,9 +601,11 @@ def markdown_endpoint(req: MarkdownRequest):
 #
 # A GET with no browser: the CDX API answers JSON, archived pages are static
 # HTML, and neither can clear a challenge — so unlike /fetch there is no
-# escalation, and a 403 comes back as a status for the caller to judge. It
-# still runs on the mode's slot (one in-flight egress per exit, and the same
-# deadline/busy_age_s bookkeeping as everything else).
+# escalation, and a 403 comes back as a status for the caller to judge. It never
+# touches a browser slot; RAW_CONCURRENCY keeps us polite to web.archive.org.
+
+RAW_CONCURRENCY = 2
+_raw_slots = asyncio.Semaphore(RAW_CONCURRENCY)
 
 
 class RawRequest(BaseModel):
@@ -700,7 +632,7 @@ _RAW_UA = (
 )
 
 
-def _do_raw(url: str, timeout_ms: int, mode: Mode) -> dict:
+async def _do_raw(url: str, timeout_ms: int, mode: Mode) -> dict:
     """Text bodies only — HTML/JSON is what this endpoint exists for; a binary
     would be mangled by `.text`. Redirects are followed because wayback 302s to
     the canonical timestamp, and relative links resolve against the FINAL url.
@@ -709,13 +641,13 @@ def _do_raw(url: str, timeout_ms: int, mode: Mode) -> dict:
         raise RuntimeError(
             "PROXY_URL must be set as http://user:pass@host:port for mode=stealth"
         )
-    r = httpx.get(
-        url,
+    async with _raw_slots, httpx.AsyncClient(
         proxy=PROXY_URL if mode is Mode.STEALTH else None,
         follow_redirects=True,
         timeout=timeout_ms / 1000,
         headers={"User-Agent": _RAW_UA},
-    )
+    ) as client:
+        r = await client.get(url)
     body = r.text
     return {
         "status": r.status_code,
@@ -730,11 +662,9 @@ async def raw(req: RawRequest):
     mode = req.mode or pick_mode(req.url)
     timeout_ms = req.timeout_ms
     try:
-        data = await _execute(
-            mode, timeout_ms, partial(_do_raw, req.url, timeout_ms, mode)
-        )
-    except HTTPException:
-        raise
+        data = await asyncio.wait_for(_do_raw(req.url, timeout_ms, mode), timeout_ms / 1000 + HARD_DEADLINE_SLACK_S)
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail=f"[{mode.value}] hard deadline exceeded (timeout_ms={timeout_ms})")
     except Exception as e:
         log.exception("raw failed url=%s mode=%s", req.url, mode.value)
         raise HTTPException(status_code=502, detail=f"[{mode.value}] {e}")
@@ -749,7 +679,7 @@ async def raw(req: RawRequest):
 # borrowed method by method, because a whole Spider engine for one site's
 # sitemaps is a crawl framework to answer a lookup.
 #
-# Unlike /raw this does NOT take the mode's slot: a sitemap GET is plain HTTP on
+# This does NOT take a page slot: a sitemap GET is plain HTTP on
 # the direct exit, and queueing it behind a 60 s browser render on the same slot
 # is what made web_map time out when the toolkit read sitemaps through /raw. The
 # children of an index are fetched SITEMAP_CONCURRENCY at a time under one deadline.
@@ -913,7 +843,9 @@ async def static_get(url: str, timeout_ms: int, get: Callable[..., Any]) -> dict
     async with _static_slots:
         r = await asyncio.wait_for(
             # follow_redirects left at Scrapling's "safe": no redirect into a private address
-            get(url, timeout=timeout_ms / 1000, stealthy_headers=True, retries=1),
+            # verify=False as in the browser sessions (ignore_https_errors): an expired
+            # certificate on a small site is no reason to pay for a render.
+            get(url, timeout=timeout_ms / 1000, stealthy_headers=True, retries=1, verify=False),
             timeout=timeout_ms / 1000 + 5,
         )
     body = r.body if isinstance(r.body, (bytes, bytearray)) else str(r.body or "").encode()
@@ -954,69 +886,45 @@ async def static_endpoint(req: StaticRequest):
 
 
 class ActionFailed(Exception):
-    """The page_action failed while the driver itself is fine.
-
-    Raised by _do_action after the fetch returns, so the session is kept: a
-    bad caller script (or a page that cannot evaluate it) is not evidence that
-    the browser needs rebuilding.
-    """
-
-
-def _do_action(
-    mode: Mode,
-    req_url: str,
-    timeout_ms: int,
-    network_idle: bool,
-    wait_ms: int,
-    action: Callable[[Any, dict], None],
-    page_setup: Callable[[Any], None] | None = None,
-) -> dict:
-    """Runs inside this mode's single-thread executor: fetch, settle, act."""
-    session = _ensure_session_in_worker(mode)
-    box: dict[str, Any] = {}
-
-    def wrapper(page: Any) -> None:
-        # page_action runs BEFORE Scrapling's own post-action wait, so any
-        # settle time must be spent here, before the capture.
-        if wait_ms:
-            page.wait_for_timeout(wait_ms)
-        try:
-            action(page, box)
-        except Exception as e:  # noqa: BLE001 - reported through the box, not raised
-            box["error"] = f"{type(e).__name__}: {e}"
-
-    try:
-        page = session.fetch(
-            req_url,
-            network_idle=network_idle,
-            timeout=timeout_ms,
-            disable_resources=False,  # a screenshot without CSS is not a screenshot
-            page_action=wrapper,
-            **({"page_setup": page_setup} if page_setup else {}),
-        )
-    except Exception:
-        _discard_session(mode)
-        raise
-    if "error" in box:
-        raise ActionFailed(box["error"])
-    return {"status": page.status, "url": page.url, "mode": mode.value, **box}
+    """The page_action failed (a bad caller script, a page that cannot evaluate it)
+    while the page itself loaded: the caller's 400, not the sidecar's 502."""
 
 
 async def _run_action(
-    req: Any, action: Callable[[Any, dict], None], page_setup: Callable[[Any], None] | None = None
+    req: Any,
+    action: Callable[[Any, dict], Awaitable[None]],
+    page_setup: Callable[[Any], Awaitable[None]] | None = None,
 ) -> dict:
     mode = req.mode or pick_mode(req.url)
-    timeout_ms = req.timeout_ms
-    network_idle = getattr(req, "network_idle", False)
-    try:
-        return await _execute(
-            mode,
-            timeout_ms,
-            partial(
-                _do_action, mode, req.url, timeout_ms, network_idle,
-                req.wait_ms, action, page_setup,
-            ),
+
+    async def job(session: Any) -> dict:
+        box: dict[str, Any] = {}
+
+        async def act(page: Any) -> None:
+            # page_action runs BEFORE Scrapling's own post-action wait, so any
+            # settle time must be spent here, before the capture.
+            if req.wait_ms:
+                await page.wait_for_timeout(req.wait_ms)
+            try:
+                await action(page, box)
+            except Exception as e:  # noqa: BLE001 - Scrapling would only log it
+                box["error"] = f"{type(e).__name__}: {e}"
+
+        page = await _fetch_page(
+            session,
+            req.url,
+            network_idle=getattr(req, "network_idle", False),
+            timeout=req.timeout_ms,
+            disable_resources=False,  # a screenshot without CSS is not a screenshot
+            page_action=act,
+            **({"page_setup": page_setup} if page_setup else {}),
         )
+        if "error" in box:
+            raise ActionFailed(box["error"])
+        return {"status": page.status, "url": page.url, "mode": mode.value, **box}
+
+    try:
+        return await _execute(mode, req.timeout_ms, job)
     except HTTPException:
         raise
     except ActionFailed as e:
@@ -1074,9 +982,9 @@ class EvalResponse(BaseModel):
 
 @app.post("/screenshot", response_model=CaptureResponse)
 async def screenshot_endpoint(req: ScreenshotRequest):
-    def act(page: Any, box: dict) -> None:
+    async def act(page: Any, box: dict) -> None:
         box["b64"] = base64.b64encode(
-            page.screenshot(full_page=req.full_page, type="png")
+            await page.screenshot(full_page=req.full_page, type="png")
         ).decode()
 
     return CaptureResponse(**await _run_action(req, act))
@@ -1091,31 +999,31 @@ def strip_scripts(html: str) -> str:
     return _SCRIPT_RE.sub("", html)
 
 
-def serve_document(html: str) -> Callable[[Any], None]:
+def serve_document(html: str) -> Callable[[Any], Awaitable[None]]:
     """page_setup that answers the main-frame navigation with `html`, once."""
     body = strip_scripts(html)
 
-    def setup(page: Any) -> None:
-        served = {"done": False}  # per page: Scrapling retries on a fresh one
+    async def setup(page: Any) -> None:
+        served = {"done": False}  # per page: a retry opens a fresh one
 
-        def handle(route: Any) -> None:
+        async def handle(route: Any) -> None:
             r = route.request
             if not served["done"] and r.is_navigation_request() and r.frame == page.main_frame:
                 served["done"] = True
-                route.fulfill(status=200, content_type="text/html; charset=utf-8", body=body)
+                await route.fulfill(status=200, content_type="text/html; charset=utf-8", body=body)
             else:
-                route.fallback()
+                await route.fallback()
 
-        page.route("**/*", handle)
+        await page.route("**/*", handle)
 
     return setup
 
 
 @app.post("/pdf", response_model=CaptureResponse)
 async def pdf_endpoint(req: PdfRequest):
-    def act(page: Any, box: dict) -> None:
+    async def act(page: Any, box: dict) -> None:
         box["b64"] = base64.b64encode(
-            page.pdf(format=req.format, landscape=req.landscape, print_background=True)
+            await page.pdf(format=req.format, landscape=req.landscape, print_background=True)
         ).decode()
 
     setup = serve_document(req.html) if req.html else None
@@ -1124,10 +1032,10 @@ async def pdf_endpoint(req: PdfRequest):
 
 @app.post("/eval", response_model=EvalResponse)
 async def eval_endpoint(req: EvalRequest):
-    def act(page: Any, box: dict) -> None:
+    async def act(page: Any, box: dict) -> None:
         results: list[Any] = []
         for script in req.scripts:
-            value = page.evaluate(script)
+            value = await page.evaluate(script)
             try:
                 json.dumps(value)
             except (TypeError, ValueError):

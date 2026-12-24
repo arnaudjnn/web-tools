@@ -6,6 +6,7 @@ module load are stubbed, so this runs with only fastapi + httpx installed:
     python -m unittest discover -s services/scrapling -p 'test_*.py' -v
 """
 
+import asyncio
 import sys
 import time
 import types
@@ -20,7 +21,7 @@ for name in (
 ):
     sys.modules.setdefault(name, types.ModuleType(name))
 sys.modules["scrapling.engines.toolbelt.proxy_rotation"].ProxyRotator = object
-sys.modules["scrapling.fetchers"].StealthySession = object
+sys.modules["scrapling.fetchers"].AsyncStealthySession = object
 
 import app  # noqa: E402
 
@@ -104,6 +105,121 @@ class Deadlines(unittest.TestCase):
         deadline = now + 60 + app.HARD_DEADLINE_SLACK_S
         self.assertEqual(app.escalation_budget_ms(deadline, deadline - 5), 0)
 
+    def test_an_unsolvable_challenge_cannot_spend_the_whole_request(self):
+        now = time.monotonic()
+        self.assertEqual(app.escalation_budget_ms(now + 110, now), app.MAX_ESCALATION_MS)
+
+    def test_a_run_that_starts_has_its_whole_timeout(self):
+        self.assertLess(app.QUEUE_WAIT_S, app.HARD_DEADLINE_SLACK_S)
+
+
+class Endpoints(unittest.IsolatedAsyncioTestCase):
+    """The HTTP contract over the pool, with a fake session behind it."""
+
+    def use(self, fetch, mode=None, **pool):
+        class Session:
+            calls = []
+
+            async def start(self):
+                pass
+
+            async def close(self):
+                pass
+
+            async def fetch(self, url, **kw):
+                self.calls.append((url, kw))
+                return await fetch(len(self.calls), url, kw)
+
+        app.BrowserPool._launch_lock = asyncio.Lock()
+        mode = mode or app.Mode.FAST
+        before = app._pools[mode]
+        app._pools[mode] = app.BrowserPool(mode.value, Session, **{"slots": 1, "queue_s": 0.05, "cancel_grace_s": 0.05, **pool})
+        self.addCleanup(app._pools.__setitem__, mode, before)
+        return Session.calls
+
+    @staticmethod
+    def page(url="https://ex.com/", status=200, html="<p>ok</p>"):
+        return types.SimpleNamespace(status=status, url=url, html_content=html)
+
+    async def test_fetch(self):
+        async def fetch(n, url, kw):
+            return self.page(url)
+
+        calls = self.use(fetch)
+        r = await app.fetch(app.FetchRequest(url="https://ex.com/", wait_ms=5))
+        self.assertEqual((r.status, r.mode, r.escalated, r.size), (200, "fast", False, 9))
+        self.assertEqual(calls[0][1]["wait"], 5)
+        self.assertTrue(calls[0][1]["disable_resources"])
+
+    async def test_a_dropped_connection_is_retried_once_a_timeout_is_not(self):
+        async def reset_then_ok(n, url, kw):
+            if n == 1:
+                raise RuntimeError("Page.goto: net::ERR_CONNECTION_RESET at https://ex.com/")
+            return self.page(url)
+
+        calls = self.use(reset_then_ok)
+        self.assertEqual((await app.fetch(app.FetchRequest(url="https://ex.com/"))).status, 200)
+        self.assertEqual(len(calls), 2)
+
+        async def slow(n, url, kw):
+            raise RuntimeError("Page.goto: Timeout 1000ms exceeded.")
+
+        calls = self.use(slow)
+        with self.assertRaises(app.HTTPException) as e:
+            await app.fetch(app.FetchRequest(url="https://ex.com/"))
+        self.assertEqual((e.exception.status_code, len(calls)), (502, 1))
+
+    async def test_full_slots_answer_503_and_healthz_shows_the_age(self):
+        gate = asyncio.Event()
+
+        async def hold(n, url, kw):
+            await gate.wait()
+            return self.page(url)
+
+        self.use(hold)
+        first = asyncio.create_task(app.fetch(app.FetchRequest(url="https://ex.com/")))
+        await asyncio.sleep(0.01)
+        self.assertEqual(app.healthz()["busy_age_s"], {"fast": [0]})
+        with self.assertRaises(app.HTTPException) as e:
+            await app.fetch(app.FetchRequest(url="https://ex.com/2"))
+        self.assertEqual(e.exception.status_code, 503)
+        gate.set()
+        await first
+        self.assertEqual(app.healthz()["busy_age_s"], {})
+
+    async def test_an_unsolved_challenge_returns_the_original_answer(self):
+        async def wall(n, url, kw):
+            return self.page(url, 403, "<title>Just a moment...</title>")
+
+        async def forever(n, url, kw):
+            await asyncio.sleep(60)
+
+        self.use(wall)
+        self.use(forever, app.Mode.SOLVE)
+        budget, app.MAX_ESCALATION_MS = app.MAX_ESCALATION_MS, 50
+        self.addCleanup(setattr, app, "MAX_ESCALATION_MS", budget)
+        r = await app.fetch(app.FetchRequest(url="https://ex.com/"))
+        self.assertEqual((r.status, r.escalated), (403, False))
+        self.assertEqual(app.healthz()["busy_age_s"], {})  # the solver is not left running
+
+    async def test_a_script_that_throws_is_the_callers_400(self):
+        class Page:
+            async def evaluate(self, script):
+                if script == "nope()":
+                    raise ReferenceError("nope is not defined")
+                return 2
+
+        async def fetch(n, url, kw):
+            await kw["page_action"](Page())
+            return self.page(url)
+
+        self.use(fetch)
+        ok = await app.eval_endpoint(app.EvalRequest(url="https://ex.com/", scripts=["1+1"]))
+        self.assertEqual(ok.results, [2])
+        with self.assertRaises(app.HTTPException) as e:
+            await app.eval_endpoint(app.EvalRequest(url="https://ex.com/", scripts=["nope()"]))
+        self.assertEqual(e.exception.status_code, 400)
+
 
 class ServeDocument(unittest.TestCase):
     def test_strip_scripts(self):
@@ -124,30 +240,30 @@ class ServeDocument(unittest.TestCase):
             def __init__(self, req):
                 self.request, self.fulfilled, self.fell_back = req, None, False
 
-            def fulfill(self, **kw):
+            async def fulfill(self, **kw):
                 self.fulfilled = kw
 
-            def fallback(self):
+            async def fallback(self):
                 self.fell_back = True
 
         class Page:
             main_frame = main
 
-            def route(self, pattern, handler):
+            async def route(self, pattern, handler):
                 self.pattern, self.handler = pattern, handler
 
         page = Page()
-        app.serve_document("<p>ok</p><script>x()</script>")(page)
         first, again, sub = Route(Req(True, main)), Route(Req(True, main)), Route(Req(False, main))
-        for r in (first, again, sub):
-            page.handler(r)
+
+        async def go():
+            await app.serve_document("<p>ok</p><script>x()</script>")(page)
+            for r in (first, again, sub):
+                await page.handler(r)
+
+        asyncio.run(go())
         self.assertEqual(first.fulfilled["body"], "<p>ok</p>")
         self.assertTrue(again.fell_back)
         self.assertTrue(sub.fell_back)
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class RedactTest(unittest.TestCase):
@@ -183,8 +299,6 @@ class ReadSitemaps(unittest.TestCase):
 
         def robots_parse(text):
             return [l.split(":", 1)[1].strip() for l in text.splitlines() if l.lower().startswith("sitemap:")]
-
-        import asyncio
 
         out = asyncio.run(app.read_sitemaps("https://a.it", get, robots_parse, parse, max_sitemaps, limit, time.monotonic() + deadline_s))
         return out, asked
@@ -230,8 +344,6 @@ class StaticGet(unittest.TestCase):
             self.encoding = "utf-8"
 
     def run_get(self, r):
-        import asyncio
-
         asked = {}
 
         async def get(url, **kw):
@@ -246,6 +358,7 @@ class StaticGet(unittest.TestCase):
         self.assertIn("Ciao", out["html"])
         self.assertFalse(out["challenged"])
         self.assertEqual(asked["timeout"], 15)
+        self.assertFalse(asked["verify"])  # as the browser sessions: a bad certificate is still a page
         self.assertNotIn("follow_redirects", asked)  # Scrapling's "safe" default
 
     def test_challenge_is_reported(self):
@@ -256,3 +369,7 @@ class StaticGet(unittest.TestCase):
         out, _ = self.run_get(self.R(body=b"%PDF-1.7", headers={"content-type": "application/pdf"}))
         self.assertEqual(out["html"], "")
         self.assertEqual(out["size"], 8)
+
+
+if __name__ == "__main__":
+    unittest.main()

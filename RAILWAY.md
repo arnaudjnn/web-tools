@@ -16,7 +16,7 @@ This template deploys a complete self-hosted web toolkit as five services on Rai
 
 - **Redis** (7-alpine): In-memory cache used by SearXNG for rate limiting and result caching
 - **SearXNG**: Privacy-respecting metasearch engine that aggregates results from Google, Brave, DuckDuckGo, and more. Builds from `services/searxng/Dockerfile` with optional `PROXY_URL` support for outgoing requests
-- **Scrapling**: Stealth fetch sidecar, and the whole render pipeline: `web_fetch`, `web_html`, `web_crawl` (as sequential markdown posts), `web_screenshot`, `web_pdf`, `web_execute_js`. Owns the rotating residential egress (for IP-reputation walls such as LinkedIn), the JS-challenge solving (for Cloudflare-style walls), and a hard per-request deadline with `busy_age_s` observable on `/healthz`. Builds from `services/scrapling/Dockerfile`; set `PROXY_URL` on it to enable `mode=stealth`
+- **Scrapling**: Stealth fetch sidecar, and the whole render pipeline: `web_fetch`, `web_html`, `web_crawl`, `web_screenshot`, `web_pdf`, `web_execute_js`. Owns the rotating residential egress (for IP-reputation walls such as LinkedIn), the JS-challenge solving (for Cloudflare-style walls), and a hard per-request deadline with `busy_age_s` observable on `/healthz`. Builds from `services/scrapling/Dockerfile`; set `PROXY_URL` on it to enable `mode=stealth`
 - **Camoufox**: Stealth Firefox sidecar on a **geo-targeted** residential exit, with a fingerprint whose locale and timezone derive from the exit IP. Serves the sources the other two cannot reach at all: ones that bot-gate datacenter IPs outright, or score the exit country as part of an anti-bot sensor decision. Also owns the two capabilities nothing else here has: a binary/PDF fetch through that exit (`web_bytes`) and warmed anti-bot sensor sessions (`web_spa_fetch`). Builds from `services/camoufox/Dockerfile`; set `PROXY_URL` (geo-targeted) and keep `WORKERS=1`
 - **Web Tools Server** (Node.js 22): The HTTP server exposing MCP and REST API endpoints. Builds from the **repo-root `Dockerfile`**. Do not delete it; it is this service's build
 
@@ -79,11 +79,12 @@ does not fix it (it uploads the right files while the stored config still points
 `/`), and the CLI cannot set the field, so use the dashboard or the API mutation
 documented in the README.
 
-**Both stealth sidecars run 2 replicas**, and that is a throughput requirement
-rather than redundancy. Each container serves one request per mode at a time (one
-warmed session per mode, pinned to a single-slot executor), so concurrent callers
-queue. Measured on one replica under load: an unrelated fetch waited 90.5s; 0.7s with
-two.
+**Both stealth sidecars run several replicas**, and that is a throughput requirement
+rather than redundancy. A Scrapling container serves a few pages per mode at once
+(`FAST_SLOTS` 4, `STEALTH_SLOTS` 3, `SOLVE_SLOTS` 1); a Camoufox container renders one
+page at a time. Tools sends each call to the least busy replica and skips one that is
+restarting. Past that, a call waits 15-20 s for a slot and then moves to the other
+sidecar.
 
 **Scale the browsers by replicas, not workers.** Camoufox keeps `WORKERS=1`: a
 warmed anti-bot session cannot be shared across processes. Use

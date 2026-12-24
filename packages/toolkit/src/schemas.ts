@@ -174,7 +174,7 @@ export const WebCrawlInput = z.object({
     .min(1)
     .max(MAX_CRAWL_URLS)
     .describe(
-      `URLs to crawl sequentially (max ${MAX_CRAWL_URLS}); each is fetched and rendered to markdown. ` +
+      `URLs to crawl (max ${MAX_CRAWL_URLS}, a few at a time); each is fetched and rendered to markdown. ` +
         `The whole crawl stops after ${CRAWL_DEADLINE_MS / 1000}s; URLs not reached by then come back ` +
         'with success:false.',
     ),

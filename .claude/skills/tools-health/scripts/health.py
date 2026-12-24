@@ -212,7 +212,8 @@ def check_sidecar_wedge(findings: list[dict]) -> None:
         findings.append({"check": "healthz", "service": "Scrapling", "severity": "warn",
                          "detail": f"healthz unreachable ({type(e).__name__})", "action": "watch"})
         return
-    for mode, age in (health.get("busy_age_s") or {}).items():
+    for mode, ages in (health.get("busy_age_s") or {}).items():
+        age = max(ages, default=0)  # one age per unfinished request
         if age > 150:
             findings.append({"check": "healthz", "service": "Scrapling", "severity": "error",
                              "detail": f"sidecar wedged: {mode} busy for {int(age)}s (deadline "

@@ -864,12 +864,32 @@ def _note_render_recovery() -> bool:
     return RENDER_RECOVERY_LIMIT > 0 and len(_render_recoveries) >= RENDER_RECOVERY_LIMIT
 
 
-async def _run_render(fn, *args):
+# How long a /render or /screenshot may wait for the render thread before a 503
+# sends the caller to Scrapling. /eval and /bytes have no other browser to go to,
+# so they wait up to their own timeout (the toolkit aborts 30 s after it).
+RENDER_QUEUE_S = float(os.getenv("RENDER_QUEUE_S", "20"))
+
+
+async def _submit_render(queue_s, fn, *args):
+    """Run on the render thread, unless it is still busy after `queue_s`.
+
+    A job that never started is cancelled there and then: the client gives up and
+    goes elsewhere, and rendering its page later only delays whoever is next.
+    """
+    job = _render_executor.submit(fn, *args)
+    result = asyncio.wrap_future(job)
+    await asyncio.wait({result}, timeout=queue_s)
+    if job.cancel():  # False once it runs (or is done)
+        raise HTTPException(status_code=503, detail=f"render browser busy for {queue_s:.0f}s")
+    return await result
+
+
+async def _run_render(fn, *args, queue_s=RENDER_QUEUE_S):
     """Run a render-browser job, recovering ONCE from a browser that has died."""
     global _render_cm, _render_browser, _render_thread
     loop = asyncio.get_running_loop()
     try:
-        return await loop.run_in_executor(_render_executor, fn, *args)
+        return await _submit_render(queue_s, fn, *args)
     except Exception as e:
         if not _DEAD_BROWSER.search(str(e)):
             raise
@@ -888,7 +908,7 @@ async def _run_render(fn, *args):
             log.warning("render browser died %d times in %.0fs — shedding the process for a clean restart",
                         len(_render_recoveries), RENDER_RECOVERY_WINDOW_S)
             loop.call_later(3.0, os._exit, 1)
-        return await loop.run_in_executor(_render_executor, fn, *args)
+        return await _submit_render(queue_s, fn, *args)
 
 
 class SpaFetchRequest(BaseModel):
@@ -984,6 +1004,8 @@ async def render(req: RenderRequest):
             _do_render, req.url, req.wait_until, req.wait_ms, req.timeout_ms,
             req.click_all, req.settle_ms,
         )
+    except HTTPException:
+        raise
     except Exception as e:
         log.exception("render failed url=%s", req.url)
         raise HTTPException(status_code=502, detail=str(e))
@@ -1018,6 +1040,8 @@ async def screenshot(req: ScreenshotRequest):
             req.timeout_ms, req.full_page, req.width, req.height, req.click_all, req.settle_ms,
             req.fresh_ip,
         )
+    except HTTPException:
+        raise
     except Exception as e:
         log.exception("screenshot failed url=%s", req.url)
         raise HTTPException(status_code=502, detail=str(e))
@@ -1045,8 +1069,10 @@ async def eval_(req: EvalRequest):
     try:
         data = await _run_render(
             _do_eval, req.url, req.wait_until, req.wait_ms, req.timeout_ms, req.js,
-            req.fresh_ip,
+            req.fresh_ip, queue_s=req.timeout_ms / 1000,
         )
+    except HTTPException:
+        raise
     except Exception as e:
         log.exception("eval failed url=%s", req.url)
         raise HTTPException(status_code=502, detail=str(e))
@@ -1609,7 +1635,9 @@ async def bytes_(req: BytesRequest):
     loop = asyncio.get_running_loop()
     try:
         data = await _run_render(
-            _do_bytes, req.url, req.timeout_ms)
+            _do_bytes, req.url, req.timeout_ms, queue_s=req.timeout_ms / 1000)
+    except HTTPException:
+        raise
     except Exception as e:
         log.exception("bytes failed url=%s", req.url)
         raise HTTPException(status_code=502, detail=str(e))
