@@ -1,18 +1,19 @@
 """/session wiring without a browser: the models resolve as a JSON body (they
 once sat inside register() under `from __future__ import annotations` and
 FastAPI read the request as a query param: 422 on every call)."""
-import socket
-
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+import exits
 import session
+
+PROXY = "http://u:pw_country-{country:IT}_session-{session}@proxy.test:1000"
 
 
 def _client():
     app = FastAPI()
-    session.register(app, parse_proxy=None, proxy_url="",
+    session.register(app, proxy_url=PROXY,
                      new_token=lambda: "tok123", session_id=lambda t: t)
     return TestClient(app)
 
@@ -29,75 +30,62 @@ def test_unknown_action_is_a_validation_error():
     assert _client().post("/session", json={"session": "a", "steps": [{"action": "rm"}]}).status_code == 422
 
 
-def test_proxy_choice_is_validated_and_listed():
+def test_exits_are_listed_by_name_and_an_unknown_one_is_refused(monkeypatch):
+    monkeypatch.setenv("EXITS", '{"flat": "http://10.0.0.5:8101", "main": "default"}')
     c = _client()
-    assert c.post("/session", json={"session": "a", "proxy": "tor"}).status_code == 422
-    assert "nordvpn" in c.get("/sessions").json()
+    assert c.get("/sessions").json()["exits"] == ["default", "flat", "main"]
+    r = c.post("/session", json={"session": "a", "proxy": "tor"})
+    assert r.status_code == 200 and r.json()["error"].startswith("unknown_exit")
+    assert c.post("/session", json={"session": "a", "proxy": "not a name"}).status_code == 422
 
 
-def test_nord_relay_adds_its_own_auth_and_drops_the_clients():
-    import nord_relay
-    head = b"CONNECT bdp.giustizia.it:443 HTTP/1.1\r\nHost: bdp.giustizia.it:443\r\nProxy-Authorization: Basic eA==\r\n\r\n"
-    out = nord_relay.with_auth(head, "dTpw")
-    assert out.startswith(b"CONNECT bdp.giustizia.it:443 HTTP/1.1\r\nHost: bdp.giustizia.it:443\r\n")
-    assert out.count(b"Proxy-Authorization") == 1 and out.endswith(b"Proxy-Authorization: Basic dTpw\r\n\r\n")
+class _Ctx:
+    def new_page(self):
+        return type("P", (), {"url": "about:blank"})()
+
+    def close(self):
+        pass
 
 
-def _nord_hosts(monkeypatch, statuses):
-    import time
-    import nord_relay
-    monkeypatch.setattr(nord_relay, "_hosts", (time.monotonic(), list(statuses)))
-    monkeypatch.setattr(nord_relay, "_refused", {})
-    monkeypatch.setattr(nord_relay, "_current", None)
-    monkeypatch.setattr(nord_relay, "_status", statuses.get)
-    return nord_relay
+def _opened(monkeypatch, exits_env, check=lambda p: None):
+    """The proxy of every context opened, with no browser and no network."""
+    servers = []
+    browser = type("B", (), {"new_context": lambda self, **kw: servers.append(kw["proxy"]) or _Ctx()})()
+    monkeypatch.setenv("EXITS", exits_env)
+    monkeypatch.setattr(session, "_ensure_browser", lambda proxy, country=None: browser)
+    monkeypatch.setattr(session, "_sessions", {})
+    monkeypatch.setattr(session, "_turns", {})
+    monkeypatch.setattr(exits, "check", check)
+    return servers
 
 
-def test_nord_sessions_share_the_host_that_accepts(monkeypatch):
-    statuses = {"it1.nordvpn.com": 407, "it2.nordvpn.com": 200, "it3.nordvpn.com": 200}
-    nord, asked = _nord_hosts(monkeypatch, statuses), []
-    monkeypatch.setattr(nord, "_status", lambda h: asked.append(h) or statuses[h])
-    assert [nord.pick_host() for _ in range(3)] == ["it2.nordvpn.com"] * 3
-    assert "it3.nordvpn.com" not in asked
-    # kept when NordVPN stops listing it, left when it refuses
-    monkeypatch.setattr(nord, "italian_hosts", lambda: ["it3.nordvpn.com"])
-    assert nord.pick_host() == "it2.nordvpn.com"
-    statuses["it2.nordvpn.com"] = 407
-    assert nord.pick_host() == "it3.nordvpn.com"
+def test_a_session_opened_again_takes_its_exits_next_url(monkeypatch):
+    servers = _opened(monkeypatch, '{"flat": ["http://a:1", "http://b:1"]}')
+    c = _client()
+    for name in ("s", "s", "other"):  # the second call finds the page still open
+        c.post("/session", json={"session": name, "proxy": "flat"})
+    assert [p["server"] for p in servers] == ["http://a:1", "http://a:1"]
+    for _ in range(2):
+        c.post("/session", json={"session": "s", "close": True})  # closing twice moves once
+    c.post("/session", json={"session": "s", "proxy": "flat"})
+    assert servers[-1]["server"] == "http://b:1"
 
 
-def test_nord_error_names_every_refusal(monkeypatch):
-    nord = _nord_hosts(monkeypatch, {"it1.nordvpn.com": 407, "it2.nordvpn.com": 0})
-    with pytest.raises(RuntimeError, match="it1=407.*it2=no answer|it2=no answer.*it1=407"):
-        nord.pick_host()
+def test_an_unavailable_exit_is_an_answer_not_a_502(monkeypatch):
+    def check(p):
+        raise exits.Unavailable("the proxy answered 503", 540)
+    servers = _opened(monkeypatch, '{"flat": "http://a:1"}', check)
+    r = _client().post("/session", json={"session": "s", "proxy": "flat"})
+    assert r.status_code == 200 and servers == []
+    assert r.json()["error"] == "exit_unavailable: the proxy answered 503" and r.json()["retry_after_s"] == 540
 
 
-def test_nord_refusals_are_not_asked_again_until_they_expire(monkeypatch):
-    statuses = {"it1.nordvpn.com": 407, "it2.nordvpn.com": 407}
-    nord, asked = _nord_hosts(monkeypatch, statuses), []
-    monkeypatch.setattr(nord, "_status", lambda h: asked.append(h) or statuses[h])
-    for _ in range(3):
-        with pytest.raises(RuntimeError):
-            nord.pick_host()
-    assert len(asked) == 2
-    statuses["it2.nordvpn.com"] = 200
-    monkeypatch.setattr(nord, "REFUSED_TTL_S", -1)
-    assert nord.pick_host() == "it2.nordvpn.com"
-
-
-def test_nord_status_reads_the_proxys_answer(monkeypatch):
-    import nord_relay
-    from test_proxy_relay import _fake_upstream
-    monkeypatch.setenv("NORD_SOCKS_USER", "u")
-    monkeypatch.setenv("NORD_SOCKS_PASS", "p")
-    port = _fake_upstream()
-    monkeypatch.setattr(nord_relay, "_connect_tls", lambda h: lambda: socket.create_connection(("127.0.0.1", port), timeout=5))
-    assert nord_relay._status("it1.nordvpn.com") == 200
-
-    def refused():
-        raise ConnectionRefusedError
-    monkeypatch.setattr(nord_relay, "_connect_tls", lambda h: refused)
-    assert nord_relay._status("it1.nordvpn.com") == 0
+def test_the_default_exit_takes_the_callers_country_and_token(monkeypatch):
+    servers = _opened(monkeypatch, "")
+    c = _client()
+    c.post("/session", json={"session": "a", "exit_session": "abcdef1234"})
+    c.post("/session", json={"session": "b", "exit_session": "abcdef1234", "country": "us"})
+    assert [p["password"] for p in servers] == ["pw_country-IT_session-abcdef1234", "pw_country-US_session-abcdef1234"]
 
 
 class _Frame:
@@ -164,12 +152,13 @@ def test_video_over_the_cap_is_refused_not_returned(tmp_path, monkeypatch):
 
 def test_record_without_ffmpeg_fails_fast_instead_of_hanging(monkeypatch):
     monkeypatch.setattr(session, "_ffmpeg_present", lambda: False)
-    r = session._do_session({"session": "rec", "record": True}, lambda u, t: None, "", lambda: "t", lambda t: t)
+    r = session._do_session({"session": "rec", "record": True}, "", lambda: "t", lambda t: t)
     assert r["error"].startswith("recording_unavailable") and "rec" not in session._sessions
 
 
-def test_country_is_validated_and_needs_the_evomi_exit():
+def test_country_needs_an_exit_that_takes_one(monkeypatch):
+    monkeypatch.setenv("EXITS", '{"flat": "http://10.0.0.5:8101"}')
     c = _client()
     assert c.post("/session", json={"session": "a", "country": "USA"}).status_code == 422
-    r = c.post("/session", json={"session": "a", "country": "US", "proxy": "nordvpn-it"}).json()
+    r = c.post("/session", json={"session": "a", "country": "US", "proxy": "flat"}).json()
     assert r["error"].startswith("bad_country")

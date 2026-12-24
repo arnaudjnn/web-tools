@@ -45,9 +45,9 @@ outgoing:
   proxies:
     all://:
       # PROXY_URL MUST geo-target US — the EU residential pool is broadly
-      # /sorry/-blocked by Google, US is mostly clean. Evomi format appends
-      # params to the PASSWORD, e.g.
-      #   http://user:PASS_country-US@core-residential.evomi.com:1000
+      # /sorry/-blocked by Google, US is mostly clean. A provider may take
+      # the country in the PASSWORD, e.g.
+      #   http://user:PASS_country-US@proxy.example.com:1000
       # Keep it ROTATING (no _session-…): a sticky IP that lands on a burned
       # one stays burned for the whole session.
       - ${PROXY_URL}

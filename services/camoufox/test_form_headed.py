@@ -80,7 +80,7 @@ def _install_stubs():
 
 
 _install_stubs()
-os.environ.setdefault("PROXY_URL", "http://user:pass_country-IT@proxy.test:1234")
+os.environ.setdefault("PROXY_URL", "http://user:pass_country-IT_session-{session}@proxy.test:1234")
 
 import app  # noqa: E402  (stubs above stand in for its third-party imports)
 
@@ -103,9 +103,9 @@ class HeadedFormBrowserTests(unittest.TestCase):
         self.assertTrue(kwargs["geoip"])
         self.assertTrue(kwargs["humanize"])
         self.assertTrue(browser is not None)
-        # "session-3" is no valid Evomi id (6-10 alphanumerics): it maps
+        # "session-3" is no valid session id (6-10 alphanumerics): it maps
         # onto a stable one instead of being spliced in raw.
-        self.assertIn(app.proxy_session.options("session-3"), kwargs["proxy"]["password"])
+        self.assertIn("_session-" + app.proxy_session.session_id("session-3"), kwargs["proxy"]["password"])
         self.assertNotIn("session-3", kwargs["proxy"]["password"])
 
     def test_request_model_accepts_headed(self):

@@ -3,7 +3,7 @@
 # This browser's whole value is a fingerprint that Akamai and Radware accept, so
 # an unattended bump can silently change what gets through — and the failure
 # reads as "the source went bot-gated", not "we upgraded a dependency". These
-# versions are what scartoffie's camoufox resolved to on its 2026-08-12 build
+# versions are what this image resolved to on its 2026-08-12 build
 # (from `camoufox[geoip]>=0.4`), i.e. the exact set the Akamai POST path is known
 # to clear with. Bump on purpose, then re-verify _abck reaches ~0~.
 # 0.5.6 (2026-10-02): carries the library side of the FF152 integration that

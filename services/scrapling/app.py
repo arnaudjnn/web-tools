@@ -82,6 +82,7 @@ from pydantic import BaseModel, Field
 from scrapling.engines.toolbelt.proxy_rotation import ProxyRotator
 from scrapling.fetchers import AsyncStealthySession
 
+import egress
 from pool import BrowserPool, Busy, Overrun
 
 
@@ -92,9 +93,10 @@ log = logging.getLogger("scrapling-svc")
 
 
 def _secrets_from(proxy_url: str) -> list[str]:
-    """The credentials inside PROXY_URL (user:pass@host), to mask in logs."""
-    m = re.match(r"^[a-z]+://([^:@/]+):([^@/]+)@", proxy_url or "")
-    return [m.group(2)] if m else []
+    """The credentials inside PROXY_URL (user:pass@host), to mask in logs: the password
+    around its placeholders, since those are filled with something else each time."""
+    m = re.match(r"^[a-z0-9]+://([^:@/]+):([^@/]+)@", proxy_url or "")
+    return [part for part in re.split(r"\{[^}]*\}", m.group(2)) if part.strip("_-")] if m else []
 
 
 _LOG_SECRETS = _secrets_from(PROXY_URL)
@@ -276,10 +278,10 @@ def _open_session(mode: Mode) -> AsyncStealthySession:
         "load_dom": True, "google_search": True,
     }
     if mode is Mode.STEALTH:
-        proxy = parse_proxy(PROXY_URL)
+        proxy = egress.parse(PROXY_URL)
         if proxy is None:
             raise RuntimeError(
-                "PROXY_URL must be set as http://user:pass@host:port for mode=stealth"
+                "PROXY_URL must be a proxy URL (http://user:pass@host:port) for mode=stealth"
             )
         options["proxy_rotator"] = ProxyRotator(proxies=[proxy])
     return AsyncStealthySession(**options)
@@ -288,20 +290,6 @@ def _open_session(mode: Mode) -> AsyncStealthySession:
 _pools: dict[Mode, BrowserPool] = {
     m: BrowserPool(m.value, lambda m=m: _open_session(m), SLOTS[m.value], QUEUE_WAIT_S) for m in Mode
 }
-
-
-def parse_proxy(url: str):
-    """Convert "http://user:pass@host:port" into Scrapling's dict form."""
-    if not url:
-        return None
-    m = re.match(r"^(https?)://([^:]+):([^@]+)@(.+)$", url)
-    if not m:
-        return None
-    return {
-        "server": f"{m.group(1)}://{m.group(4)}",
-        "username": m.group(2),
-        "password": m.group(3),
-    }
 
 
 # A connection the network dropped, worth one more try when it failed at once. A
@@ -660,10 +648,10 @@ async def _do_raw(url: str, timeout_ms: int, mode: Mode) -> dict:
     """
     if mode is Mode.STEALTH and not PROXY_URL:
         raise RuntimeError(
-            "PROXY_URL must be set as http://user:pass@host:port for mode=stealth"
+            "PROXY_URL must be a proxy URL (http://user:pass@host:port) for mode=stealth"
         )
     async with _raw_slots, httpx.AsyncClient(
-        proxy=PROXY_URL if mode is Mode.STEALTH else None,
+        proxy=egress.fill(PROXY_URL) if mode is Mode.STEALTH else None,
         follow_redirects=True,
         timeout=timeout_ms / 1000,
         headers={"User-Agent": _RAW_UA},

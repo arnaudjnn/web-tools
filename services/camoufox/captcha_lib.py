@@ -1,6 +1,6 @@
 """reCAPTCHA's STATIC library, fetched direct (`FORM_CAPTCHA_LIB_DIRECT`).
 
-Through the Evomi Italian residential exits the ~850 KB
+Through the Italian residential exits the ~850 KB
 `www.gstatic.com/recaptcha/releases/<ver>/recaptcha__<lang>.js` is often cut
 mid-body (NS_ERROR_NET_PARTIAL_TRANSFER): grecaptcha never initialises and
 the run ends `captcha_unavailable` / `captcha_token_missing` with zero POSTs —

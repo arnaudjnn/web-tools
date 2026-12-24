@@ -34,7 +34,6 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 import exits
-import nord_relay
 
 log = logging.getLogger("camoufox.session")
 
@@ -57,6 +56,7 @@ _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="camoufox-sessi
 _playwright = None
 _browsers: dict = {}  # country -> browser
 _sessions: dict[str, dict[str, Any]] = {}
+_turns: dict[str, int] = {}  # session name -> times a caller closed it (which URL of its exit)
 
 
 def _close_session(name: str, want_video: bool = False) -> Optional[dict]:
@@ -154,8 +154,7 @@ def _launch(playwright, proxy):
 def _ensure_browser(proxy, country=None):
     """The browser for `country` (None: the pool default), launched through the
     FIRST such session's own proxy: the launch's geoip lookup goes through it, so
-    a launch no longer depends on Evomi when the session asked for NordVPN (Evomi
-    out of credit answers 402 there). Every context then sets its own proxy.
+    a launch does not depend on another exit being up. Every context then sets its own proxy.
     A country browser with no session left is closed, to keep memory flat."""
     for other in [c for c in _browsers if c is not None and c != country]:
         if not any(s.get("country") == other for s in _sessions.values()):
@@ -311,11 +310,13 @@ def _run_step(page, step: dict) -> Any:
     raise ValueError(f"unknown action {a!r}")
 
 
-def _do_session(req: dict, parse_proxy, proxy_url, new_token, session_id) -> dict:
+def _do_session(req: dict, proxy_url, new_token, session_id) -> dict:
     now = time.monotonic()
     _reap(now)
     name = req["session"]
     if req.get("close"):
+        if name in _sessions:  # opened again under this name, it takes the exit's next URL
+            _turns[name] = _turns.get(name, 0) + 1
         video = _close_session(name, want_video=bool(req.get("return_video")))
         out = {"session": name, "closed": True, "results": [], "url": None, "created": False}
         if video is not None:
@@ -331,25 +332,28 @@ def _do_session(req: dict, parse_proxy, proxy_url, new_token, session_id) -> dic
             return {"session": name, "error": "recording_unavailable: Playwright ffmpeg is not installed",
                     "results": [], "url": None, "created": False}
         exit_token = session_id(req.get("exit_session") or new_token())
-        via = req.get("proxy") or "evomi"
+        via = req.get("proxy") or exits.DEFAULT
+        refuse = lambda error, **more: {"session": name, "error": error, "results": [], "url": None, "created": False, **more}
+        urls = exits.names(proxy_url).get(via)
+        if not urls:
+            return refuse(f"unknown_exit: no exit named {via!r} is configured")
+        url = urls[_turns.get(name, 0) % len(urls)]
         try:
             country = exits.normalize(req.get("country"))
         except ValueError as e:
-            return {"session": name, "error": f"bad_country: {e}", "results": [], "url": None, "created": False}
-        if country and via != "evomi":
-            return {"session": name, "error": f"bad_country: {via} has a fixed exit country; use proxy evomi",
-                    "results": [], "url": None, "created": False}
-        if via == "nordvpn-it":
-            # NordVPN's Italian HTTPS proxy through a local relay (nord_relay.py); the
-            # context keeps the host it opens with, so the session keeps one IP.
-            ctx_proxy = {"server": nord_relay.relay_url(nord_relay.pick_host())}
-            launch_proxy = ctx_proxy
-        else:
-            # The browser launches on the pool's default country whatever the
-            # first session asked for: its geoip fingerprint is shared by all.
-            launch_proxy = parse_proxy(proxy_url, exit_token)
-            launch_proxy = exits.with_country(launch_proxy, country)
-            ctx_proxy = launch_proxy
+            return refuse(f"bad_country: {e}")
+        if country and not exits.takes_country(url):
+            return refuse(f"bad_country: exit {via!r} has a fixed country (no {{country}} in its URL)")
+        # The browser launches through the first session's own exit (its geoip lookup
+        # goes there); every context then sets its own.
+        launch_proxy = ctx_proxy = exits.proxy(url, exit_token, country)
+        if ctx_proxy is None:
+            return refuse(f"bad_exit: the URL of exit {via!r} is not a proxy URL")
+        try:
+            exits.check(ctx_proxy)
+        except exits.Unavailable as e:
+            log.warning("session %s: exit %s unavailable: %s", name, via, e)
+            return refuse(f"exit_unavailable: {e}", retry_after_s=e.retry_after_s)
         browser = _ensure_browser(launch_proxy, country)
         while len(_sessions) >= MAX_SESSIONS:
             oldest = min(_sessions, key=lambda n: _sessions[n]["last_used"])
@@ -385,7 +389,7 @@ def _do_session(req: dict, parse_proxy, proxy_url, new_token, session_id) -> dic
                 error = f"step {i} ({step.get('action')}) failed: {msg}"
                 break
     s["last_used"] = time.monotonic()
-    return {"session": name, "created": created, "exit_session": s["exit"], "proxy": s.get("via", "evomi"),
+    return {"session": name, "created": created, "exit_session": s["exit"], "proxy": s.get("via", exits.DEFAULT),
             "country": s.get("country"),
             "recording": bool(s.get("video_dir")), "url": page.url,
             "results": results, "error": error}
@@ -425,11 +429,11 @@ class SessionRequest(BaseModel):
     record: bool = Field(False, description="on creation: record the session's page as a webm video")
     exit_session: Optional[str] = Field(None, description="pin the exit token on creation (same token = same IP)")
     ignore_https_errors: bool = Field(False, description="on creation: accept a chain the browser cannot build (an origin that omits its intermediate)")
-    country: Optional[str] = Field(None, pattern=r"^[A-Za-z]{2}$", description="on creation: exit country (ISO 3166-1 alpha-2, e.g. US) for the Evomi exit; the context's locale, timezone and Accept-Language follow. Default: the pool's country (IT)")
-    proxy: Literal["evomi", "nordvpn-it"] = Field("evomi", description="on creation: the exit — Evomi IT residential (default), or NordVPN's Italian HTTPS proxy (a datacenter IP; for targets that key on country and user agent, and while Evomi has no credit)")
+    country: Optional[str] = Field(None, pattern=r"^[A-Za-z]{2}$", description="on creation: exit country (ISO 3166-1 alpha-2, e.g. US), for an exit whose URL has {country}; the context's locale, timezone and Accept-Language follow")
+    proxy: str = Field(exits.DEFAULT, pattern=exits.NAME, description="on creation: the name of a configured exit (EXITS); default: PROXY_URL")
 
 
-def register(app, *, parse_proxy, proxy_url, new_token, session_id):
+def register(app, *, proxy_url, new_token, session_id):
     """Mount POST /session and GET /sessions."""
     import asyncio
 
@@ -442,7 +446,7 @@ def register(app, *, parse_proxy, proxy_url, new_token, session_id):
         body["steps"] = [{k: v for k, v in st.items() if v is not None} for st in body["steps"]]
         try:
             return await loop.run_in_executor(
-                _executor, _do_session, body, parse_proxy, proxy_url, new_token, session_id)
+                _executor, _do_session, body, proxy_url, new_token, session_id)
         except Exception as e:
             if _DEAD.search(str(e)):
                 log.warning("session browser died (%s) — dropping it and every session", str(e)[:120])
@@ -455,6 +459,6 @@ def register(app, *, parse_proxy, proxy_url, new_token, session_id):
     @app.get("/sessions")
     async def sessions():
         now = time.monotonic()
-        return {"max": MAX_SESSIONS, "idle_s": IDLE_S, "nordvpn": nord_relay.configured(),
-                "sessions": [{"session": n, "via": s.get("via", "evomi"), "age_s": round(now - s["created_at"]), "idle_s": round(now - s["last_used"])}
+        return {"max": MAX_SESSIONS, "idle_s": IDLE_S, "exits": sorted(exits.names(proxy_url)),
+                "sessions": [{"session": n, "via": s.get("via", exits.DEFAULT), "age_s": round(now - s["created_at"]), "idle_s": round(now - s["last_used"])}
                              for n, s in _sessions.items()]}

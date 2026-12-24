@@ -65,7 +65,7 @@ def _install_stubs():
 
 if "app" not in sys.modules:
     _install_stubs()
-    os.environ.setdefault("PROXY_URL", "http://user:pass_country-IT@proxy.test:1234")
+    os.environ.setdefault("PROXY_URL", "http://user:pass_country-IT_session-{session}@proxy.test:1234")
 
 import app  # noqa: E402
 import profile_store  # noqa: E402

@@ -45,7 +45,7 @@ export const WebSearchInput = z.object({
     .string()
     .optional()
     .describe(
-      'Comma-separated list of engines to use (e.g. "yahoo", "yahoo,bing"). Overrides the default engines. "yahoo" is fetched by a stealth browser on a residential exit ("yahoo-it": the same through NordVPN Italy, flat-fee, residential only as fallback) and honours site: (use it for site:linkedin.com/in); each listed engine is asked separately and merged.',
+      'Comma-separated list of engines to use (e.g. "yahoo", "yahoo,bing"). Overrides the default engines. "yahoo" is fetched by a stealth browser on a residential exit ("yahoo-it": the same through the exits this deployment names in SEARCH_EXITS) and honours site: (use it for site:linkedin.com/in); each listed engine is asked separately and merged.',
     ),
   page: z.number().int().min(1).max(5).optional().describe('Results page (default 1)'),
   formats: Formats.describe(
@@ -503,12 +503,13 @@ export const WebSessionInput = z.object({
     .regex(/^[A-Za-z]{2}$/)
     .optional()
     .describe(
-      'On creation: exit country, ISO 3166-1 alpha-2 (e.g. US). The residential exit moves there and the page gets that country\'s locale, timezone and Accept-Language. Default: the pool country (IT). Evomi exit only',
+      'On creation: exit country, ISO 3166-1 alpha-2 (e.g. US). The exit moves there and the page gets that country\'s locale, timezone and Accept-Language. Default: the exit\'s own country. Only for an exit whose URL takes a country',
     ),
   proxy: z
-    .enum(['evomi', 'nordvpn-it'])
+    .string()
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/)
     .optional()
-    .describe("On creation: the exit — Evomi IT residential (default) or NordVPN's Italian HTTPS proxy (datacenter IP; for targets keyed on country and user agent, and while Evomi has no credit)"),
+    .describe('On creation: the name of an exit this deployment configures (EXITS; default: its PROXY_URL). An exit that refuses answers error "exit_unavailable" with retry_after_s. A session closed and opened again under the same name takes the next address of its exit'),
   timeout_ms: z.number().min(1000).max(540000).optional().describe('Client timeout (default: 180000)'),
 });
 

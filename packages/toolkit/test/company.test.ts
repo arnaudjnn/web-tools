@@ -239,28 +239,46 @@ describe('yahoo-it', () => {
   afterEach(() => vi.unstubAllGlobals());
   const serp = `<html><head><title>X - Yahoo Search Results</title></head><body><div class="algo"><div class="compTitle"><a href="https://www.timone.it/"><h3>Timone</h3></a></div><div class="compText">agenzia</div></div></body></html>`;
 
-  it('NordVPN first, in a Camoufox session; Evomi (Scrapling stealth) only when it fails', async () => {
-    const seen: string[] = [];
+  const page = (html: string) => ({ results: [{ action: 'goto', ok: true, value: { status: 200 } }, { action: 'eval', ok: true, value: html }] });
+  /** Search once with SEARCH_EXITS=flat,default; `flat` answers what `session` says. */
+  async function search(seen: string[], session: () => Record<string, unknown>) {
+    vi.stubEnv('SEARCH_EXITS', 'flat, default');
     fakeSidecars({
-      camoufox: (p, b) => {
-        seen.push(`camoufox ${p} ${b.proxy}`);
-        return { json: { session: b.session, created: true, url: null, results: [{ action: 'goto', ok: true, value: { status: 200 } }, { action: 'eval', ok: true, value: serp }] } };
-      },
-      scrapling: (p) => { seen.push(`scrapling ${p}`); return { status: 500, json: {} }; },
-    });
-    const { searchSearXNG } = await import('../src/searxng.js');
-    expect((await searchSearXNG('x', { engines: 'yahoo-it' })).map((r) => r.url)).toEqual(['https://www.timone.it/']);
-    expect(seen).toEqual(['camoufox /session nordvpn-it']);
-  });
-
-  it('falls back to Evomi when the NordVPN page is not a results page', async () => {
-    const seen: string[] = [];
-    fakeSidecars({
-      camoufox: (p, b) => { seen.push(`camoufox ${b.proxy}`); return { json: { session: b.session, created: true, url: null, results: [{ action: 'goto', ok: true, value: { status: 200 } }, { action: 'eval', ok: true, value: '<html><title>Consent</title></html>' }] } }; },
+      camoufox: (p, b) => { seen.push(`camoufox ${b.proxy}`); return { json: { session: b.session, url: null, results: [], ...session() } }; },
       scrapling: (p, b) => { seen.push(`scrapling ${b.mode}`); return { json: { status: 200, url: b.url, html: serp } }; },
     });
     const { searchSearXNG } = await import('../src/searxng.js');
     expect((await searchSearXNG('x', { engines: 'yahoo-it' })).map((r) => r.url)).toEqual(['https://www.timone.it/']);
-    expect(seen).toEqual(['camoufox nordvpn-it', 'scrapling stealth']);
+  }
+  afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); });
+
+  it('uses the first exit named in SEARCH_EXITS, in a Camoufox session', async () => {
+    const seen: string[] = [];
+    await search(seen, () => page(serp));
+    expect(seen).toEqual(['camoufox flat']);
+  });
+
+  it('takes the next exit when the page is not a results page', async () => {
+    const seen: string[] = [];
+    await search(seen, () => page('<html><title>Consent</title></html>'));
+    expect(seen).toEqual(['camoufox flat', 'scrapling stealth']);
+  });
+
+  it('skips an unavailable exit until its time is up, then returns to it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const seen: string[] = [];
+    const down = () => ({ error: 'exit_unavailable: the proxy answered 503', retry_after_s: 540 });
+    await search(seen, down);
+    await search(seen, down);
+    expect(seen).toEqual(['camoufox flat', 'scrapling stealth', 'scrapling stealth']);
+    vi.setSystemTime(Date.now() + 541_000);
+    await search(seen, () => page(serp));
+    expect(seen.at(-1)).toBe('camoufox flat');
+  });
+
+  it('without SEARCH_EXITS it is the default exit alone', async () => {
+    const { searchExits } = await import('../src/yahoo.js');
+    vi.stubEnv('SEARCH_EXITS', '');
+    expect(searchExits()).toEqual(['default']);
   });
 });

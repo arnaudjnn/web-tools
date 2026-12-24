@@ -273,7 +273,7 @@ privacy legal"`, then `web_crawl` on the first few links with `formats:
 
 A company's own website from its name, **proved by the VAT number the site prints**
 (EU law makes a business print it; the number carries a checksum). One call searches
-the trading name and town (Yahoo through NordVPN Italy, `yahoo-it`; the per-GB residential exit only when it fails), then the quoted VAT number (SearXNG), then name +
+the trading name and town (Yahoo through the exits in `SEARCH_EXITS`, `yahoo-it`), then the quoted VAT number (SearXNG), then name +
 "partita iva" + number, stopping at the first proof; for each result it reads the
 homepage and up to 3 contact/legal pages (static first, as `formats`). Portals, social
 networks, company directories and franchise networks are never candidates.
@@ -519,7 +519,7 @@ list of `steps` and returns one result per step; a failed step is data
 | `create` / `close` | boolean (optional) | Open when missing (default) / close it                            |
 | `record`           | boolean (optional) | On creation: record the page as a webm (1152x800)                 |
 | `return_video`     | boolean (optional) | With `close`: return the recording as `video {mime, bytes, base64}` |
-| `exit_session`, `proxy` | optional      | On creation: pin the exit IP / pick the exit (Evomi or NordVPN IT) |
+| `exit_session`, `proxy` | optional      | On creation: pin the exit IP / name a configured exit ([docs/proxies.md](docs/proxies.md)) |
 
 **Iframes.** Any step except `goto`, `wait`, `wait_url`, `press` and `screenshot`
 can take `frame` (a regex on the frame's URL or name) or `frame_selector` (CSS for

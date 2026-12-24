@@ -86,7 +86,7 @@ async function fetchSearXNG(query: string, engines: string | undefined, page = 1
  */
 // Engines web-tools serves with its own code rather than through SearXNG.
 // `yahoo` is a stealth-browser fetch on the residential exit; `yahoo-it` the same page
-// through NordVPN's Italian proxy, Evomi only as its fallback (see yahoo.ts).
+// through the exits named in SEARCH_EXITS, in order (see yahoo.ts).
 const OWN_ENGINES = new Set(['yahoo', 'yahoo-it']);
 
 function fetchEngine(query: string, engine: string, page: number): Promise<SearXNGResult[]> {

@@ -43,7 +43,7 @@ RUN python -m venv /opt/agent-venv \
 ENV AGENT_PYTHON=/opt/agent-venv/bin/python \
     AGENT_PROFILE_DIR=/tmp/web-agent-profile
 
-COPY app.py pool.py agent.py agent_runner.py ./
+COPY app.py egress.py pool.py agent.py agent_runner.py ./
 
 # WORKERS=1. Each worker lazily builds up to one browser PER MODE (fast /
 # stealth / solve), so the worst case is WORKERS * 3 live Chromium instances.

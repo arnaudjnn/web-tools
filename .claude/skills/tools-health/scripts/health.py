@@ -22,7 +22,7 @@ import urllib.request
 
 PROJECT = "3375ebc9-cb5f-42ac-999d-b1d3b8feb5ef"  # web-tools
 TOOLS_URL = "https://tools-production-d199.up.railway.app"
-SERVICES = ["Tools", "SearXNG", "Scrapling", "Camoufox"]
+SERVICES = ["Tools", "SearXNG", "Scrapling", "Camoufox", "Exits"]  # Exits is optional
 
 # signature -> what it means. Every one was observed in production; see
 # references/signatures.md.
@@ -43,6 +43,8 @@ LOG_SIGNATURES = [
     (r"UNVALIDATED\(~-1~\)", "akamai sensor was unvalidated at some point"),
     (r"ERR_PNPM_OUTDATED_LOCKFILE", "manifest and lockfile disagree"),
     (r"ZodError.*API_KEY", "wrong program deployed (root Dockerfile)"),
+    (r"refused our login \(\d+\)", "a proxy refused a valid login; Exits waits PAUSE_S, callers use their next exit"),
+    (r"exit \S+ unavailable:", "a named exit was unavailable when a session asked for it"),
     (r"Cloudflare page didn't disappear", "unsolvable Turnstile; host should stay out of SOLVE_HOSTS"),
 ]
 

@@ -45,6 +45,20 @@ jobs:
           --omit='*/test_*' -m unittest discover -s services/scrapling -p 'test_*.py' -v
       - run: python -m coverage report --data-file=.coverage-scrapling
       - run: python -m py_compile services/searxng/google_sorry_fix.py
+  exits:
+    # Named exits: the gateway (standard library only) and the browser sidecar's
+    # exits/session wiring, which need no browser.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m unittest discover -s services/exits -p 'test_*.py' -v
+      - run: python -m pip install fastapi==0.141.1 pydantic==2.13.4 httpx==0.28.1 pytest==9.2.0
+      - run: python -m pytest -q test_exits.py test_session.py
+        working-directory: services/camoufox
   camoufox-coverage:
     # Report-only: the browser-free Camoufox form tests (helpers, worker,
     # recovery) under coverage. forms.yml remains the gate for these tests,

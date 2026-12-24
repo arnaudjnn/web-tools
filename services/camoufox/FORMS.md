@@ -315,7 +315,7 @@ serial. Without `FORM_PROFILE_DIR` they live in the image's temp dir and are
 wiped by every redeploy; production mounts a Railway volume there.
 
 `sticky_exit: true` (or `FORM_PROFILE_STICKY_EXIT=1` as the default) pins a
-profile to ONE exit: the Evomi session token is stored under the reserved
+profile to ONE exit: the exit session token is stored under the reserved
 `_web_tools` key of `fingerprint.json` (stripped before Camoufox sees the
 options) and reused on every later run; `fresh_ip` no longer rotates it, an
 explicit `exit_session` overrides it (and becomes the new pin). The pin is
@@ -354,13 +354,11 @@ skipped, scores, chosen_score, asn, gate_ip, precheck_ip}` and the chosen
 **Exit coherence.** The form is a new browser on the gate's proxy token,
 and a token is not an IP: Atoka 2026-10-03 00:48 the gate scored AS16232
 (0.9) and the form, ~20 s later on the same token, egressed from AS3269.
-Two defences. (1) The token (`proxy_session.py`): Evomi wants a 6–10
-alphanumeric id — ours were 12 hex — and documents that a `_session` "may
-change IP in favor of stability"; ids are now 10 chars (any other caller
-token maps onto a stable valid id, never spliced raw into the password),
-with an explicit `_lifetime-` (`PROXY_SESSION_LIFETIME_MIN`, default 60,
-clamped 10–1440); `PROXY_SESSION_KIND=hardsession` switches to Evomi's
-"same IP as long as possible" kind (no lifetime). (2) A gated form opens
+Two defences. (1) The token (`proxy_session.py`): a provider
+that keeps an IP per session wants a 6–10 alphanumeric id — ours were 12 hex —
+and may still move it; ids are now 10 chars (any other caller token maps onto a
+stable valid id, never spliced raw into the credentials). It goes where
+`PROXY_URL` says `{session}`; a lifetime is part of that URL (docs/proxies.md). (2) A gated form opens
 the egress echo FIRST and compares its IP to `gate_ip` (the IP the oracle
 scored) before the target sees a request: a mismatch (or an unreadable
 echo) ends that browser with `exit_mismatch` — zero input, zero target —

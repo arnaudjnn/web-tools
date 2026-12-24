@@ -5,8 +5,8 @@ the form, relaunched seconds later on the SAME proxy session token, egressed
 from ASN 3269 — so the score described an exit the form never used. Two
 fixes, both tested here without a browser or network:
 
-1. the Evomi session options (proxy_session.py): a valid 6-10 char id and an
-   explicit lifetime, never a raw caller string spliced into the password;
+1. the session token (proxy_session.py): a valid 6-10 char id, never a raw caller
+   string spliced into the password;
 2. the form re-verifies its egress IP against the gate's BEFORE it contacts
    the target (zero input, zero target), and a mismatch re-gates once, then
    answers a zero-POST 503 `exit_mismatch`.
@@ -31,13 +31,13 @@ from form_flow import run_form
 app = _retry.app
 score_probe = _gate.score_probe
 
-PROXY = "http://user:secretpass_country-IT@proxy.test:1234"
+PROXY = "http://user:secretpass_country-{country:IT}_session-{session}_lifetime-30@proxy.test:1234"
 
 
 # ── 1. the session token ───────────────────────────────────────────
 
 class TokenTests(unittest.TestCase):
-    def test_new_tokens_are_valid_evomi_ids(self):
+    def test_new_tokens_are_valid_ids(self):
         tokens = {proxy_session.new_token() for _ in range(50)}
         self.assertEqual(len(tokens), 50)
         for token in tokens:
@@ -59,39 +59,15 @@ class TokenTests(unittest.TestCase):
         # exit_session is caller-controlled: "_lifetime-1" or "_country-US"
         # must never reach the provider as options.
         for token in ("abcdef12_lifetime-1", "abcdef12_country-US", "x-y-z", "a b"):
-            options = proxy_session.options(token)
-            self.assertEqual(options.count("_"), 2, options)
-            self.assertNotIn("country", options)
-            self.assertNotIn("_lifetime-1_", options + "_")
+            self.assertRegex(app.parse_proxy(PROXY, token)["password"],
+                             r"^secretpass_country-IT_session-[A-Za-z0-9]{10}_lifetime-30$")
 
-    def test_default_options_are_a_session_with_an_explicit_lifetime(self):
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("PROXY_SESSION_KIND", None)
-            os.environ.pop("PROXY_SESSION_LIFETIME_MIN", None)
-            self.assertEqual(proxy_session.options("abcdef1234"), "_session-abcdef1234_lifetime-60")
-
-    def test_lifetime_is_clamped_to_ten_minutes_and_the_provider_max(self):
-        for raw, want in (("5", 10), ("10", 10), ("90", 90), ("5000", 1440), ("junk", 60)):
-            with patch.dict(os.environ, {"PROXY_SESSION_LIFETIME_MIN": raw}):
-                self.assertEqual(proxy_session.lifetime_min(), want, raw)
-
-    def test_hardsession_takes_no_lifetime(self):
-        with patch.dict(os.environ, {"PROXY_SESSION_KIND": "hardsession"}):
-            self.assertEqual(proxy_session.options("abcdef1234"), "_hardsession-abcdef1234")
-        with patch.dict(os.environ, {"PROXY_SESSION_KIND": "bogus"}):
-            self.assertTrue(proxy_session.options("abcdef1234").startswith("_session-"))
-
-    def test_parse_proxy_appends_the_options_to_the_password_only(self):
-        with patch.dict(os.environ, {"PROXY_SESSION_LIFETIME_MIN": "30"}):
-            proxy = app.parse_proxy(PROXY, "abcdef1234")
-        self.assertEqual(proxy, {"server": "http://proxy.test:1234", "username": "user",
-                                 "password": "secretpass_country-IT_session-abcdef1234_lifetime-30"})
-        self.assertEqual(app.parse_proxy(PROXY, None)["password"], "secretpass_country-IT")
-
-    def test_a_provider_pinned_session_is_left_alone(self):
-        for pinned in ("p_session-abcdef12", "p_hardsession-abcdef12", "p_lockedsession-abcdef12"):
-            url = "http://user:%s@proxy.test:1" % pinned
-            self.assertEqual(app.parse_proxy(url, "zzzzzz9999")["password"], pinned)
+    def test_the_token_goes_where_the_url_asks_for_it(self):
+        self.assertEqual(app.parse_proxy(PROXY, "abcdef1234"), {
+            "server": "http://proxy.test:1234", "username": "user",
+            "password": "secretpass_country-IT_session-abcdef1234_lifetime-30"})
+        plain = "http://user:p_session-abcdef12@proxy.test:1"
+        self.assertEqual(app.parse_proxy(plain, "zzzzzz9999")["password"], "p_session-abcdef12")
 
     def test_parse_proxy_never_logs_the_credential(self):
         with self.assertNoLogs(level="DEBUG"):

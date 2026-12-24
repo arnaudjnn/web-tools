@@ -1,6 +1,6 @@
 """
 Camoufox sidecar — THE project browser service: a JS-enabled stealth
-Firefox (Camoufox) that always egresses through the Evomi Italian
+Firefox (Camoufox) that always egresses through the Italian
 residential PROXY_URL. Serves every browser-rendered fetch: plain JS
 listings (IVASS), bot-gated portals (Radware/hCaptcha — Consob), and the
 Akamai warmed-session flow (tributario CGT, fiscooggi).
@@ -26,7 +26,7 @@ POST /spa-fetch { base_url, warm_path, method, path, body?, accept?, sensor_wait
     → { status, text }     # Akamai in-page fetch; status = the fetch's HTTP status
 POST /render { url, wait_until?, wait_ms?, timeout_ms? }
     → { status, url, html } # generic RESIDENTIAL render (the "residential" via in
-                            # scripts/lib/fetcher.ts) — full-JS DOM via Evomi for
+                            # scripts/lib/fetcher.ts) — full-JS DOM via the exit for
                             # JS listings (IVASS) + bot-gated sites (e.g. Consob)
 POST /screenshot { url, wait_until?, wait_ms?, full_page?, width?, height?, click_all?, fresh_ip? }
     → { status, url, b64 } # residential full-page PNG (base64) via the render
@@ -58,8 +58,10 @@ handlers dispatch onto it. One warmed page per process (WORKERS=1).
 
 Env
 ---
-- PROXY_URL        http://user:pass@host:port  (Evomi; _country-IT in the
-                   password for the Italian exit Akamai expects).
+- PROXY_URL        the default exit, http://user:pass@host:port, with {session} and
+                   {country:IT} where the provider wants them (exits.py; the
+                   warm Akamai page expects an Italian exit).
+- EXITS            other exits by name, as JSON (exits.py).
 - NAV_TIMEOUT_MS   navigation timeout (default 60000).
 - CAMOUFOX_ROLE    `all` (default: every endpoint) or `forms` — the dedicated
                    forms service: no render/Akamai prewarm, no keepalive, and
@@ -93,6 +95,7 @@ import profile_pool
 import form_retry
 import launch_health
 import profile_store
+import exits
 import proxy_session
 import score_probe
 import session as session_mod
@@ -130,10 +133,9 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("camoufox")
 
 
-# Evomi encodes options in the PASSWORD, and `_session-<token>` pins a STICKY
-# exit IP for that token (measured: same token -> 151.63.104.95 on three calls;
-# new token -> 151.27.184.32). Without a token the exit rotates PER REQUEST
-# (measured: 79.56.153.156 then 2.36.97.102 back-to-back).
+# A PROXY_URL with `{session}` pins a STICKY exit IP per token (measured: same token
+# -> the same IP on three calls; a new token -> another). Without it a rotating
+# provider changes the exit PER REQUEST.
 #
 # Rotating per request is wrong for the Akamai flow. `_abck` is scored on
 # fingerprint + interaction + IP, and maturation spans many requests on one
@@ -155,25 +157,10 @@ def new_proxy_session() -> str:
 
 
 def parse_proxy(url: str, session: str | None = None):
-    """Convert "http://user:pass@host:port" into the Playwright proxy dict
-    Camoufox accepts. When `session` is given (and the provider isn't already
-    carrying a session token) the Evomi sticky options are appended to the
-    password — a valid 6-10 char id and an explicit lifetime (proxy_session.py)
-    — so the exit IP is sticky for the life of that browser and across the
-    gate -> form relaunch. Never log the result: it carries the credential."""
-    if not url:
-        return None
-    m = re.match(r"^(https?)://([^:]+):([^@]+)@(.+)$", url)
-    if not m:
-        return None
-    password = m.group(3)
-    if session and not proxy_session.has_session(password):
-        password = password + proxy_session.options(session)
-    return {
-        "server": f"{m.group(1)}://{m.group(4)}",
-        "username": m.group(2),
-        "password": password,
-    }
+    """The proxy dict Camoufox takes, `{session}` filled so the exit IP stays the same
+    for the life of that browser and across the gate -> form relaunch (exits.py).
+    Never log the result: it carries the credential."""
+    return exits.proxy(url, session)
 
 
 # Single-slot executor: the Camoufox sync API + its greenlets must all live
@@ -385,7 +372,7 @@ def _ensure_page(base_url, warm_path, sensor_wait_ms, mature_probe, mature_max_t
             _page_thread = None
     proxy = parse_proxy(PROXY_URL, new_proxy_session())
     if proxy is None:
-        raise RuntimeError("PROXY_URL must be set as http://user:pass@host:port")
+        raise RuntimeError("PROXY_URL must be a proxy URL: http://user:pass@host:port")
     # geoip=True matches locale/timezone to the proxy's exit IP (an Italian
     # user signal Akamai expects); humanize adds human-like cursor motion.
     cm = Camoufox(headless=True, geoip=True, humanize=True, proxy=proxy)
@@ -453,7 +440,7 @@ def _do_spa_fetch(base_url, warm_path, method, path, body, accept, sensor_wait_m
 # --- Generic residential render -------------------------------------------
 # Besides the Akamai in-page-fetch flow above, this sidecar doubles as the
 # project's RESIDENTIAL render backend (the "residential" via in
-# scripts/lib/fetcher.ts): a real Camoufox + Evomi Italian residential exit
+# scripts/lib/fetcher.ts): a real Camoufox + Italian residential exit
 # that fetches a fully-rendered DOM for JS sites that bot-gate datacenter IPs
 # (Radware/hCaptcha — e.g. Consob). It uses its OWN persistent browser, kept
 # separate from the Akamai warm page so neither disturbs the other; both run
@@ -493,7 +480,7 @@ def _ensure_render_browser():
     # here (each /render is still a fresh page) and keeps the story coherent.
     proxy = parse_proxy(PROXY_URL, new_proxy_session())
     if proxy is None:
-        raise RuntimeError("PROXY_URL must be set as http://user:pass@host:port")
+        raise RuntimeError("PROXY_URL must be a proxy URL: http://user:pass@host:port")
     try:
         cm = Camoufox(headless=True, geoip=True, humanize=True, proxy=proxy)
         browser = cm.__enter__()
@@ -561,7 +548,7 @@ def _fresh_page(browser, viewport, exit_session: str | None = None):
     restriction). A context carries its own proxy AND its own cookie jar, so this
     gives the same clean slate for the price of a context (~1s).
 
-     PINS the exit: Evomi derives the IP from the session token, so
+     PINS the exit: the provider derives the IP from the session token, so
     passing the same token again lands on the SAME exit. That matters because a
     scoring anti-bot's verdict on an exit is binary and stable — once one passes,
     reusing it turns a ~12-attempt search into one attempt per later request,
@@ -1619,7 +1606,7 @@ score_probe.register(app, worker=_form_worker, browser_factory=_form_browser,
 
 # Named stateful sessions (session.py): a login held across calls on a sticky
 # exit, in their own browser and thread so they never touch the warmed page.
-session_mod.register(app, parse_proxy=parse_proxy, proxy_url=PROXY_URL,
+session_mod.register(app, proxy_url=PROXY_URL,
                      new_token=proxy_session.new_token, session_id=proxy_session.session_id)
 
 

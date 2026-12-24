@@ -17,7 +17,7 @@ first launch writing the options (the exit is pinned BEFORE that launch).
 
 STICKY EXIT. reCAPTCHA v3 scores (fingerprint, cookies, IP) together; a warm
 profile that shows up from a new IP every run throws half its warmth away.
-With sticky exits on, a profile keeps the Evomi session token it was first
+With sticky exits on, a profile keeps the exit session token it was first
 used with (`_session-<token>` = same exit IP while the provider holds it).
 Caveat (seen 2026-10-03, see proxy_session.py): a provider may move a
 token's IP, within or after its sticky lifetime — `exit_ip` records the IP last SEEN on the token so a change

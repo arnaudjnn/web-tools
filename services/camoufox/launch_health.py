@@ -50,10 +50,10 @@ def _shed_delay_s() -> float:
 
 
 # A launch refused by the PROXY VENDOR, not by the host. Measured 2026-12-08:
-# Evomi out of credit answers every CONNECT with 402, so the launch's geoip
+# a provider out of credit answers every CONNECT with 402, so the launch's geoip
 # lookup (camoufox public_ip through the proxy) failed on every replica, the
 # streak shed each one every few seconds — and every restart killed the named
-# sessions that were exiting through NordVPN and working. A restart moves the
+# sessions that were on another exit and working. A restart moves the
 # process to another host; it cannot refill an account. Such a failure is
 # neutral: it neither counts toward the shed nor proves the host healthy.
 #

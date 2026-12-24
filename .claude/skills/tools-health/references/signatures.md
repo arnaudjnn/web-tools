@@ -64,6 +64,11 @@ Camoufox --filter '"form-run"'`): one per job, no values. Counts below are
 
 ## Things that look like problems and are not
 
+- **`<host> refused our login (407)`** in Exits, with valid credentials. A provider that
+  limits an account does this to a server it has not seen you use recently; a server in
+  use keeps accepting. Exits waits `PAUSE_S` by itself. Do not redeploy, do not add
+  servers, do not test servers by hand: each costs a login and makes the refusal longer.
+
 - **Trustpilot (and hosts in `NEVER_ESCALATE_HOSTS`) returning `status: 403`,
   `mode: fast`, `escalated: false`, sub-second.** The guard working as designed:
   the sidecar refuses to burn an escalation it cannot win. A full render comes

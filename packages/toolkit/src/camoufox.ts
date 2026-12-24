@@ -351,6 +351,8 @@ export type CamoufoxSession = {
   url: string | null;
   results: Array<{ action: string; ok: boolean; value?: unknown; error?: string }>;
   error?: string | null;
+  /** With error "exit_unavailable: …": when the exit may work again. */
+  retry_after_s?: number;
 };
 
 /**

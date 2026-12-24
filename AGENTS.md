@@ -1,7 +1,8 @@
 # web-tools — the map
 
 Five Railway services: **Tools** (Next-less Node server: MCP + REST + CLI host),
-**Scrapling** sidecar, **Camoufox** sidecar, **SearXNG**, **Redis**. Forms run
+**Scrapling** sidecar, **Camoufox** sidecar, **SearXNG**, **Redis**, plus the optional **Exits**
+(proxy gateway). Forms run
 on the one Camoufox (a forms-only role exists but measured no gain, below). Public endpoint
 is Tools only; the sidecars are internal. Auth is `Authorization: Bearer <API_KEY>`
 (the REST routes read only that header or `?api_key=` — `X-API-Key` does not work).
@@ -81,10 +82,10 @@ lives here is the map, the benchmark that shaped the architecture, and the traps
   (pure to test, like `map.ts`). `SHARED_SITES` (portals, directories, franchise
   networks, social) are never candidates: add a host there when one turns up as a
   false candidate. `web_search` `formats` is Firecrawl's `/search` scrapeOptions.
-  Its searches use engine **`yahoo-it`** (`yahoo.ts`): Yahoo in 3 warm Camoufox sessions
-  on NordVPN's Italian proxy (flat fee), one search per session at a time, Evomi stealth
-  only as fallback. 10/10 searches answered via NordVPN in ~1 s (2026-12-23); the 100-firm
-  run on Evomi cost ~0.4 GB. Plain `yahoo` stays on Evomi (US-flavoured LinkedIn search).
+  Its searches use engine **`yahoo-it`** (`yahoo.ts`): Yahoo through the exits named in
+  `SEARCH_EXITS`, in order, each in 3 warm Camoufox sessions, one search per session at a
+  time (10/10 in ~1 s on a flat-fee Italian exit, 2026-12-23; 100 firms cost ~0.4 GB on a
+  per-GB one). `default` in that list is plain `yahoo`, on Scrapling's stealth exit.
 - `delay` is explicit-only (no hidden 2 s default), 0–60 s. `WebFetchInput.f` is
   `raw|fit` only; `css_selector` implies `fit`. Fetch-shaped `timeout_ms` max is
   90000 = Scrapling `MAX_FETCH_MS` (a vitest asserts they match); above it is a
@@ -236,7 +237,6 @@ The Italian-residential browser: `/render`, `/eval`, `/screenshot`, `/spa-fetch`
 - **The one tool that holds a page between calls under a caller's name**: a
   context + page on a sticky exit, for a login split by the CALLER's wait (a
   SPID SMS code), then same-origin fetches via `eval` in the logged-in page.
-  First user: scartoffie's BDP (bdp.giustizia.it) sweep.
 - **Own browser, own thread** (`camoufox-session`): never queues behind
   renders, never touches `/spa-fetch`'s warmed page. Steps on one replica are
   serial across its sessions.
@@ -258,30 +258,25 @@ The Italian-residential browser: `/render`, `/eval`, `/screenshot`, `/spa-fetch`
 - `ignore_https_errors` (creation only) exists because Firefox does not fetch a
   missing intermediate: `*.giustizia.it` serves the wrong chain
   (`SEC_ERROR_UNKNOWN_ISSUER` on `/render`), which Chrome papers over by AIA.
-- **`country: "US"`** (creation only; ISO alpha-2): moves that session's Evomi
-  exit to another country (`_country-XX` in the proxy password, exits.py) and
-  gives its context the matching locale, timezone and Accept-Language. The pool
-  default stays `_country-IT`, and the session browser always launches on it
-  (its geoip fingerprint is shared), so other callers are unaffected. Added for
-  the CX audit: US stores hide or change their chat for Italian visitors.
-- **`proxy: "nordvpn-it"`** (creation only; default `evomi`): the session exits
-  through NordVPN's Italian HTTPS proxy (`<it…>.nordvpn.com:89`, a datacenter
-  range) instead of Evomi. It exists because Evomi out of credit answers every
-  CONNECT with 402. Measured 2026-12-08: BDP serves its real page through it to a
-  Chrome-like client, while ufficiocamerale's Cloudflare does not (curl
-  fingerprint, so inconclusive). Firefox cannot speak to an authenticated proxy
-  over TLS, and NordVPN's certificate does not name its host. So
-  `nord_relay.py` runs one local plain-HTTP relay per NordVPN host
-  (127.0.0.1, adds `Proxy-Authorization`, skips that certificate's name check;
-  the target's own TLS stays end to end).
-  - All sessions of a replica share one host, the last that took our login. Hosts answer
-    407 to valid credentials, stickily and per client (12 of 14 sampled, 2026-12-24):
-    probably a cap on (client, host) pairs, so do not go back to a host per session,
-    and do not probe hosts in bulk. A 407 is not proof that the credentials are wrong.
-  - The sessions' browser launches through the first session's own proxy, so
-    the launch's geoip lookup no longer needs Evomi.
-  - Needs `NORD_SOCKS_USER` / `NORD_SOCKS_PASS` (NordVPN service credentials) on
-    Camoufox; `GET /sessions` shows `nordvpn: true` when they are set.
+- **Exits are names, set by the deployment** (`exits.py`, `docs/proxies.md`): `PROXY_URL`
+  is `default`, `EXITS` adds others, `proxy` on creation picks one. No provider is named or
+  known in the code (`neutral.test.ts` fails on one); its syntax lives in the URL, as
+  `{country:IT}` and `{session}`. A URL without `{session}` rotates per request on some
+  providers, which breaks Akamai pages, forms and logins.
+  - Before a session opens, `exits.check` asks the proxy for one CONNECT. A refusal is data,
+    `exit_unavailable` + `retry_after_s`, not a 502, and no browser is launched for it.
+  - Closing a session and opening it again under the same name takes the exit's next URL.
+  - **`services/exits` owns the login of a proxy that limits logins** (optional service,
+    standard library only). Measured 2026-12-24 on one: five new servers accepted, then
+    new ones refused with 407 for minutes, while servers in use always kept accepting. So
+    each port is one fixed server, a refusal stops every new login for `PAUSE_S`, and
+    nothing ever tries "the next one". Never test servers in bulk.
+  - The sessions' browser launches through the first session's own exit, so its geoip
+    lookup does not depend on another one being up.
+- **`country: "US"`** (creation only; ISO alpha-2) fills `{country}` for that session and
+  gives its context the matching locale, timezone and Accept-Language. An exit whose URL
+  has no `{country}` answers `bad_country`. Added for the CX audit: US stores hide or
+  change their chat for Italian visitors.
 
 ## Forms on the shared Camoufox (`CAMOUFOX_ROLE`, measured)
 

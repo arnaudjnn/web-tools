@@ -104,33 +104,43 @@ export async function fetchYahoo(query: string, page = 1): Promise<YahooResult[]
   return serpResults(res);
 }
 
-// `yahoo-it`: the same page through NordVPN's Italian proxy (a flat-fee datacenter exit),
-// in a few named Camoufox sessions kept warm between searches; Evomi (per GB) only when
-// NordVPN fails. Measured 2026-12-23: 10 of 10 agency searches answered through NordVPN
-// in ~1 s each, with the same first result as on Evomi.
-export const NORD_SESSIONS = 3;
-const busy: Promise<unknown>[] = Array.from({ length: NORD_SESSIONS }, () => Promise.resolve());
+// `yahoo-it`: the same page through the exits named in SEARCH_EXITS, in order, each in a few
+// named Camoufox sessions kept warm between searches. "default" is `yahoo` itself. A flat-fee
+// exit goes first and the per-GB one takes over by itself: an exit that says it is unavailable
+// is skipped until its time is up. Unset: the default exit only.
+export const SEARCH_SESSIONS = 3;
+const DEFAULT_EXIT = 'default';
+const busy: Promise<unknown>[] = Array.from({ length: SEARCH_SESSIONS }, () => Promise.resolve());
+const pausedUntil = new Map<string, number>();
 let next = 0;
 
 /** Run `fn` on one of the sessions, one search per session at a time (a session is one page). */
-function onSession<T>(fn: (session: string) => Promise<T>): Promise<T> {
-  const i = next++ % NORD_SESSIONS;
-  const run = busy[i]!.then(() => fn(`yahoo-it-${i}`));
+function onSession<T>(fn: (i: number) => Promise<T>): Promise<T> {
+  const i = next++ % SEARCH_SESSIONS;
+  const run = busy[i]!.then(() => fn(i));
   busy[i] = run.catch(() => undefined);
   return run;
 }
 
-export async function fetchYahooNord(url: string): Promise<SerpPage> {
-  return onSession(async (session) => {
+export function searchExits(): string[] {
+  const names = (process.env.SEARCH_EXITS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  return names.length ? names : [DEFAULT_EXIT];
+}
+
+async function fetchYahooVia(exit: string, url: string): Promise<SerpPage> {
+  return onSession(async (i) => {
+    // The one before in the queue may just have found the exit unavailable.
+    if ((pausedUntil.get(exit) ?? 0) > Date.now()) throw new YahooError(`yahoo-it: exit ${exit} is unavailable`);
     const r = await camoufoxSession({
-      session,
-      proxy: 'nordvpn-it',
+      session: `yahoo-it-${exit}-${i}`,
+      proxy: exit,
       timeout_ms: 45_000,
       steps: [
         { action: 'goto', url, wait_until: 'domcontentloaded' },
         { action: 'eval', js: '() => document.documentElement.outerHTML' },
       ],
     });
+    if (r.retry_after_s) pausedUntil.set(exit, Date.now() + r.retry_after_s * 1000);
     const goto = r.results[0], html = r.results[1];
     if (r.error || !goto?.ok || !html?.ok) throw new YahooError(`yahoo-it: ${r.error ?? goto?.error ?? html?.error ?? 'session failed'}`);
     return { status: (goto.value as { status?: number })?.status ?? 0, html: String(html.value ?? '') };
@@ -138,9 +148,17 @@ export async function fetchYahooNord(url: string): Promise<SerpPage> {
 }
 
 export async function fetchYahooItaly(query: string, page = 1): Promise<YahooResult[]> {
-  try {
-    return serpResults(await fetchYahooNord(yahooSearchUrl(query, page)));
-  } catch {
-    return fetchYahoo(query, page);
+  const errors: string[] = [];
+  for (const exit of searchExits()) {
+    if ((pausedUntil.get(exit) ?? 0) > Date.now()) {
+      errors.push(`${exit}: unavailable`);
+      continue;
+    }
+    try {
+      return exit === DEFAULT_EXIT ? await fetchYahoo(query, page) : serpResults(await fetchYahooVia(exit, yahooSearchUrl(query, page)));
+    } catch (e) {
+      errors.push(`${exit}: ${(e as Error).message}`);
+    }
   }
+  throw new YahooError(`yahoo-it: no exit answered (${errors.join('; ')})`);
 }

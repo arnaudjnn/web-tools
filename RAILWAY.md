@@ -67,6 +67,7 @@ Callers never choose a fetch engine. Which of the two browsers serves a URL, and
 | SearXNG | GitHub repo | `services/searxng` | Optional `PROXY_URL` |
 | Scrapling | GitHub repo | `services/scrapling` | `PROXY_URL` (US-geo), `PORT=8000` |
 | Camoufox | GitHub repo | `services/camoufox` | `PROXY_URL` (target-geo), `PORT=8000`, `WORKERS=1` |
+| Exits (optional) | GitHub repo | `services/exits` | Only for a proxy that limits logins: `UPSTREAMS`, `PORT=8100`; one replica, no domain, no TCP proxy ([docs/proxies.md](docs/proxies.md)) |
 | Redis | Docker image | n/a | Used by SearXNG |
 
 **Set Root Directory before connecting a subfolder service to the repo.** Railway

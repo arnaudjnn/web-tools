@@ -14,9 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 # Root Directory for this service is /services/camoufox (see README), so the
-# build context IS this directory and COPY paths are relative to it. The
-# scartoffie copy this came from used repo-root-relative paths because that
-# project builds it with the repo root as context.
+# build context IS this directory and COPY paths are relative to it.
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 # Download the Camoufox Firefox build + the GeoIP database into the image
@@ -54,7 +52,7 @@ RUN echo y | python -m camoufox fetch "$CAMOUFOX_BROWSER" && \
 # the session call HANGS rather than failing (measured 2026-12-21).
 RUN python -m playwright install ffmpeg && ls /root/.cache/ms-playwright/ffmpeg-*/ffmpeg-linux
 
-COPY app.py captcha_lib.py exits.py fingerprint.py form_flow.py form_inspect.py form_retry.py form_worker.py launch_health.py nord_relay.py proxy_relay.py profile_pool.py profile_store.py proxy_session.py score_probe.py session.py target_verdicts.py entrypoint.sh ./
+COPY app.py captcha_lib.py exits.py fingerprint.py form_flow.py form_inspect.py form_retry.py form_worker.py launch_health.py profile_pool.py profile_store.py proxy_session.py score_probe.py session.py target_verdicts.py entrypoint.sh ./
 RUN chmod +x entrypoint.sh
 
 # ONE warmed Camoufox page per container (WORKERS=1) — the persistent SPA

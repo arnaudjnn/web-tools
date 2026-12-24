@@ -56,6 +56,8 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+import egress
+
 # Before any browser_use import: its config is read from the environment, and the
 # defaults phone home (PostHog telemetry, cloud sync) and download extensions.
 for _k, _v in (
@@ -498,14 +500,6 @@ class ScriptedLLM:
 
 # ── the run ───────────────────────────────────────────────────────────────────
 
-def _proxy_from_url(url: str) -> dict | None:
-    """Same parsing as app.py parse_proxy, for Playwright's proxy= dict."""
-    m = re.match(r"^(https?)://([^:]+):([^@]+)@(.+)$", url or "")
-    if not m:
-        return None
-    return {"server": f"{m.group(1)}://{m.group(4)}", "username": m.group(2), "password": m.group(3)}
-
-
 def _clear_singleton_locks(user_data_dir: Path) -> None:
     # A killed run leaves Chromium's profile locks behind and the next launch
     # refuses the dir. Runs are serialised by agent.py's flock, so any lock
@@ -680,7 +674,7 @@ async def run_agent(req: dict, llm=None) -> dict:
 
     proxy = None
     if stealth:
-        proxy = _proxy_from_url(os.environ.get("PROXY_URL", ""))
+        proxy = egress.parse(os.environ.get("PROXY_URL", ""))
         if proxy is None:
             raise ValueError("stealth=true needs PROXY_URL (http://user:pass@host:port) on this sidecar")
 
