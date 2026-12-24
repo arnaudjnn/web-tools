@@ -3,7 +3,7 @@
 # browser-use cannot share the sidecar's venv. Resolved 2026-10-02 with
 # `uv pip compile` for linux x86_64 / CPython 3.13:
 #
-#   Because scrapling[fetchers]==0.4.14 depends on anyio>=4.14.0 and
+#   Because scrapling[fetchers]==0.5.4 depends on anyio>=4.14.0 and
 #   browser-use==0.13.10 depends on anyio==4.12.1, ... unsatisfiable.
 #   Because browser-use==0.13.10 depends on markdownify==1.2.2 and you
 #   require markdownify==1.2.3, ... unsatisfiable.

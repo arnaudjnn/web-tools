@@ -40,6 +40,9 @@ ENV CAMOUFOX_BUILD=$CAMOUFOX_BROWSER
 # and, with no tty, aborts with exit 0 having installed nothing (measured
 # 2026-10-02 on 156.0.1-beta.33; the `active` assertion below caught it). A
 # stable pin never reads stdin, so the answer is inert there.
+# CI passes its own token: camoufox lists releases through GitHub's API, which refuses
+# anonymous calls from the runners' shared addresses. Unset on Railway.
+ARG GITHUB_TOKEN
 RUN echo y | python -m camoufox fetch "$CAMOUFOX_BROWSER" && \
     python -m camoufox set "$CAMOUFOX_BROWSER" 2>&1 | grep -F "Pinned: $CAMOUFOX_BROWSER" && \
     python -m camoufox active | tee /tmp/active && \

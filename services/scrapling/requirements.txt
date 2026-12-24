@@ -1,7 +1,9 @@
 # Pinned, not floating: a floating upstream image once silently broke web_fetch
 # for weeks. Scrapling drives a fingerprint-sensitive browser stack, so bump
 # deliberately, then re-measure LinkedIn (stealth) and a challenge host (solve).
-scrapling[fetchers]==0.4.14
+# 0.5.4 (2026-12-24): drops orjson (five published vulnerabilities), brings the public
+# Response.markdown() and a Cloudflare solver that gives up.
+scrapling[fetchers]==0.5.4
 fastapi==0.121.1
 uvicorn[standard]==0.34.3
 httpx==0.28.1

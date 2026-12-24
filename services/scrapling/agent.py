@@ -8,7 +8,7 @@ POST /agent — web_agent: a natural-language task drives a stealth Chromium.
 
 This module is only the HTTP edge. The run itself is agent_runner.py, executed
 by a SEPARATE interpreter (AGENT_PYTHON, default /opt/agent-venv/bin/python)
-because browser-use cannot share this venv with scrapling[fetchers]==0.4.14
+because browser-use cannot share this venv with scrapling[fetchers]==0.5.4
 (hard anyio and markdownify pin conflicts — see requirements-agent.txt). Nothing
 here imports browser-use, so a broken agent venv cannot take /fetch down.
 

@@ -116,9 +116,13 @@ class Deadlines(unittest.TestCase):
 class Endpoints(unittest.IsolatedAsyncioTestCase):
     """The HTTP contract over the pool, with a fake session behind it."""
 
-    def use(self, fetch, mode=None, **pool):
+    def use(self, fetch, mode=None, tabs=(), **pool):
+        ready = list(tabs)
+
         class Session:
             calls = []
+            page_pool = types.SimpleNamespace(
+                get_ready_page=lambda: ready[0] if ready else None, remove_page=ready.remove)
 
             async def start(self):
                 pass
@@ -140,6 +144,29 @@ class Endpoints(unittest.IsolatedAsyncioTestCase):
     @staticmethod
     def page(url="https://ex.com/", status=200, html="<p>ok</p>"):
         return types.SimpleNamespace(status=status, url=url, html_content=html)
+
+    async def test_no_tab_is_left_for_the_next_caller(self):
+        closed = []
+
+        def tab(name, error=None):
+            async def close():
+                closed.append(name)
+                if error:
+                    raise error
+            return types.SimpleNamespace(page=types.SimpleNamespace(close=close))
+
+        async def fetch(n, url, kw):
+            if url.endswith("/dead"):
+                raise RuntimeError("net::ERR_NAME_NOT_RESOLVED")
+            return self.page(url)
+
+        self.use(fetch, tabs=[tab("a", RuntimeError("browser gone")), tab("b")])
+        self.assertEqual((await app.fetch(app.FetchRequest(url="https://ex.com/"))).status, 200)
+        self.assertEqual(closed, ["a", "b"])
+        self.use(fetch, tabs=[tab("c")])
+        with self.assertRaises(app.HTTPException):
+            await app.fetch(app.FetchRequest(url="https://ex.com/dead"))
+        self.assertEqual(closed, ["a", "b", "c"])
 
     async def test_fetch(self):
         async def fetch(n, url, kw):

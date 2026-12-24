@@ -29,7 +29,7 @@ RUN scrapling install \
  && patchright install-deps chromium
 
 # web_agent (POST /agent): browser-use in its OWN venv, because it cannot be
-# resolved next to scrapling[fetchers]==0.4.14 (hard anyio + markdownify pins;
+# resolved next to scrapling[fetchers]==0.5.4 (hard anyio + markdownify pins;
 # evidence in requirements-agent.txt). Same image, no new service. patchright is
 # installed at exactly the main venv's version so both share the Chromium
 # downloaded above — no second browser in the image; the build fails if they

@@ -521,7 +521,10 @@ def _close_render_in_worker() -> None:
 
 def _do_render(url, wait_until, wait_ms, timeout_ms, click_all, settle_ms) -> dict:
     browser = _ensure_render_browser()
-    page = browser.new_page()
+    # Certificates are not checked, as in Scrapling's sessions: small sites omit their
+    # intermediate or let one expire, and 143 first attempts in 3 h failed on it
+    # (2026-12-23). Reading only: forms keep checking.
+    page = browser.new_page(ignore_https_errors=True)
     try:
         resp = page.goto(url, wait_until=wait_until, timeout=timeout_ms)
         if wait_ms:

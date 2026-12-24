@@ -11,11 +11,10 @@ POST /pdf        { url, html?, wait_ms?, timeout_ms?, format?, landscape? } → 
 POST /eval       { url, scripts, mode?, wait_ms?, timeout_ms? }           → { status, url, results }
 GET  /healthz    → also reports busy_age_s: submission age of in-flight runs per mode.
 
-Markdown lives here because it is pure CPU: Scrapling's own Convertor (noise-tag
-strip + prompt-injection sanitize + markdownify), then a urljoin pass so relative
-links resolve against the final URL (or <base href>). The pin is 0.4.14, whose
-Response has no `.markdown()` yet (0.4.15+), so the Convertor methods are called
-directly. The toolkit has a local fallback renderer for when this is down.
+Markdown lives here because it is pure CPU: Scrapling's own Response.markdown()
+(noise-tag strip + prompt-injection sanitize + markdownify), then a urljoin pass so
+relative links resolve against the final URL (or <base href>). The toolkit has a
+local fallback renderer for when this is down.
 
 This service owns the residential egress and the challenge solving; the
 platform's own datacenter IP burns out on LinkedIn (3/6 → 0/6 over 18 fetches,
@@ -267,8 +266,15 @@ def _open_session(mode: Mode) -> AsyncStealthySession:
     retries=1: Scrapling's default runs a failing page three times, each with the full
     timeout. The one retry worth having is in _fetch_page. max_pages is Scrapling's own
     pool, kept out of the way: pool.py does the limiting.
+
+    load_dom and google_search are 0.4's defaults, off since 0.5: a page read at
+    DOMContentLoaded can miss what its scripts draw, and LinkedIn was measured with
+    the Google referer.
     """
-    options: dict[str, Any] = {"headless": True, "solve_cloudflare": mode is Mode.SOLVE, "retries": 1, "max_pages": 50}
+    options: dict[str, Any] = {
+        "headless": True, "solve_cloudflare": mode is Mode.SOLVE, "retries": 1, "max_pages": 50,
+        "load_dom": True, "google_search": True,
+    }
     if mode is Mode.STEALTH:
         proxy = parse_proxy(PROXY_URL)
         if proxy is None:
@@ -315,6 +321,26 @@ async def _fetch_page(session: Any, url: str, **options: Any) -> Any:
             raise
         log.info("retrying once url=%s: %s", url, str(e).splitlines()[0][:120])
         return await session.fetch(url, **options)
+    finally:
+        await _close_idle_tabs(session)
+
+
+async def _close_idle_tabs(session: Any) -> None:
+    """Every fetch gets a new tab: Scrapling 0.5 hands a finished one to the next fetch.
+
+    Ours belong to different callers, and a reused tab keeps the last one's viewport,
+    window.name and init scripts; a cancelled fetch's tab comes back still loading.
+    The tabs are all claimed before the first await, so no other fetch can take one.
+    """
+    pool, idle = session.page_pool, []
+    while (tab := pool.get_ready_page()) is not None:
+        pool.remove_page(tab)
+        idle.append(tab.page)
+    for page in idle:
+        try:
+            await page.close()
+        except Exception:  # noqa: BLE001 - already gone with its browser
+            pass
 
 
 app = FastAPI(title="scrapling-svc", version="2.0.0")
@@ -557,7 +583,6 @@ def _absolutize_links(md: str, base: str) -> str:
 
 
 def _render_markdown(html: str, url: str, filt: str, css_selector: str | None) -> str:
-    from scrapling.core.shell import Convertor
     from scrapling.engines.toolbelt.custom import Response as SResponse
 
     # A document that declares its own <base href> has already chosen the origin
@@ -573,11 +598,7 @@ def _render_markdown(html: str, url: str, filt: str, css_selector: str | None) -
         url=url, content=html, status=200, reason="OK",
         cookies={}, headers={}, request_headers={}, method="MD",
     )
-    page = (sr.css("body").first or sr) if filt == "fit" else sr
-    page = Convertor._sanitize_for_ai(Convertor._strip_noise_tags(page))
-    pages = [page] if not css_selector else list(page.css(css_selector))
-    md = "".join(Convertor._convert_to_markdown(p.html_content) for p in pages)
-    return _absolutize_links(md, base)
+    return _absolutize_links(sr.markdown(css_selector, main_content_only=filt == "fit"), base)
 
 
 @app.post("/markdown", response_model=MarkdownResponse)

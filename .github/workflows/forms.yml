@@ -11,7 +11,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t web-tools-camoufox services/camoufox
+      - run: docker build --build-arg GITHUB_TOKEN -t web-tools-camoufox services/camoufox
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
       # Test the actual Linux browser/image, not only a Chromium substitute.
       # Bounded, with one retry: a camoufox launch that never returns hung this
       # job past 40 minutes repeatedly (observed from 2026-09-29). A hang is a

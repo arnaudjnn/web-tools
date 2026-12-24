@@ -110,9 +110,13 @@ Endpoints: `/fetch` (with `wait_ms`), `/markdown` (`raw|fit`), `/raw`,
   sidecar's `/raw` (plain httpx GET on the mode's egress, no browser) — never
   `fetch` from the server process. Both tools moved into `PROXY_BACKED` in
   `stats.ts` when that landed.
-- **Pinned version `scrapling[fetchers]==0.4.14`** — `Response.markdown()` does
-  not exist yet; the render path uses the Convertor internals. `markdownify==1.2.3`
-  is a hard dep of `/markdown`; `httpx==0.28.1` of `/raw`.
+- **Pinned version `scrapling[fetchers]==0.5.4`** (2026-12-24). Markdown is its public
+  `Response.markdown()`; ours is only the link absolutising. `/sitemap` still borrows
+  `SitemapSpider` methods. `markdownify==1.2.3` is a hard dep of `/markdown`;
+  `httpx==0.28.1` of `/raw`. Two 0.5 changes handled in `app.py`: `load_dom` and
+  `google_search` are off by default upstream, on here (what LinkedIn was measured with);
+  and 0.5 **reuses tabs**, so a fetch saw the last caller's viewport and `window.name`,
+  and a cancelled fetch's tab came back as ready: `_close_idle_tabs` closes them.
 - **Runs are coroutines, never threads** (`pool.py`, on `AsyncStealthySession`): one
   Chromium per mode, `FAST_SLOTS` 4 / `STEALTH_SLOTS` 3 / `SOLVE_SLOTS` 1 pages at a
   time. The one-thread executors before it could not cancel: a job past its deadline
@@ -148,7 +152,7 @@ timeout_ms?, stealth?, allow_mutations?, allow_form_submit?}` returns
 form_submissions, error}`. Traps:
 
 - **It cannot share the sidecar's venv.** browser-use pins `anyio==4.12.1` and
-  `markdownify==1.2.2`, while Scrapling 0.4.14 needs `anyio>=4.14` and `/markdown`
+  `markdownify==1.2.2`, while Scrapling 0.5.4 needs `anyio>=4.14` and `/markdown`
   pins 1.2.3. Every release from 0.12.6 to 0.13.10 has the same pins. So it lives
   in `/opt/agent-venv` and runs as a **subprocess**: `agent.py` never imports it,
   and the deadline is a `killpg`, not an unkillable thread. The Dockerfile installs
@@ -196,6 +200,8 @@ The Italian-residential browser: `/render`, `/eval`, `/screenshot`, `/spa-fetch`
   matches `cannot switch to a different thread` (fresh thread + one retry).
   Without that, every later render 502s and the toolkit silently falls back to
   the wrong-country exit — observed live 2026-09-27.
+- **`/render` does not check certificates**, like Scrapling: 143 first attempts in 3 h
+  failed on a missing intermediate or an expired one (2026-12-23). Forms still check.
 - **A render waits 20 s for the thread, then 503** (`RENDER_QUEUE_S`; `/eval` and
   `/bytes`, which have no fallback, wait their own timeout). A job that never started
   is cancelled, so no page is rendered for a caller that left.

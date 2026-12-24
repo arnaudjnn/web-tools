@@ -9,7 +9,7 @@ typed may reach the sidecar's logs.
 
 Why a separate process AND a separate venv
 ------------------------------------------
-- browser-use 0.13.x cannot be installed next to scrapling[fetchers]==0.4.14:
+- browser-use 0.13.x cannot be installed next to scrapling[fetchers]==0.5.4:
   it pins anyio==4.12.1 where Scrapling needs anyio>=4.14.0, and it pins
   markdownify==1.2.2 where /markdown pins 1.2.3 (the web_fetch contract).
   Both are hard `==` pins upstream, so there is no common solution — see
