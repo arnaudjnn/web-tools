@@ -341,8 +341,8 @@ def _do_session(req: dict, parse_proxy, proxy_url, new_token, session_id) -> dic
                     "results": [], "url": None, "created": False}
         if via == "nordvpn-it":
             # NordVPN's Italian HTTPS proxy through a local relay (nord_relay.py); the
-            # host is sticky per exit token, so the session keeps one IP.
-            ctx_proxy = {"server": nord_relay.relay_url(nord_relay.pick_host(exit_token))}
+            # context keeps the host it opens with, so the session keeps one IP.
+            ctx_proxy = {"server": nord_relay.relay_url(nord_relay.pick_host())}
             launch_proxy = ctx_proxy
         else:
             # The browser launches on the pool's default country whatever the

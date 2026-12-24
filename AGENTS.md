@@ -274,10 +274,10 @@ The Italian-residential browser: `/render`, `/eval`, `/screenshot`, `/spa-fetch`
   `nord_relay.py` runs one local plain-HTTP relay per NordVPN host
   (127.0.0.1, adds `Proxy-Authorization`, skips that certificate's name check;
   the target's own TLS stays end to end).
-  - The host is sticky per exit token, and one that answers 407 is skipped: many
-    listed hosts refuse a valid login, and which ones changes within minutes
-    (2026-12-24, 7 of 8). A 407 is not proof that the credentials are wrong;
-    at times every host refuses. A refusal is remembered 5 min, per replica.
+  - All sessions of a replica share one host, the last that took our login. Hosts answer
+    407 to valid credentials, stickily and per client (12 of 14 sampled, 2026-12-24):
+    probably a cap on (client, host) pairs, so do not go back to a host per session,
+    and do not probe hosts in bulk. A 407 is not proof that the credentials are wrong.
   - The sessions' browser launches through the first session's own proxy, so
     the launch's geoip lookup no longer needs Evomi.
   - Needs `NORD_SOCKS_USER` / `NORD_SOCKS_PASS` (NordVPN service credentials) on

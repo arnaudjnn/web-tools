@@ -48,25 +48,28 @@ def _nord_hosts(monkeypatch, statuses):
     import nord_relay
     monkeypatch.setattr(nord_relay, "_hosts", (time.monotonic(), list(statuses)))
     monkeypatch.setattr(nord_relay, "_refused", {})
+    monkeypatch.setattr(nord_relay, "_current", None)
     monkeypatch.setattr(nord_relay, "_status", statuses.get)
     return nord_relay
 
 
-def test_nord_host_is_sticky_per_exit_token(monkeypatch):
-    nord = _nord_hosts(monkeypatch, {"it1.nordvpn.com": 200, "it2.nordvpn.com": 200, "it3.nordvpn.com": 200})
-    assert nord.pick_host("abc") == nord.pick_host("abc")
-    assert {nord.pick_host(t) for t in "abc"} == {"it1.nordvpn.com", "it2.nordvpn.com", "it3.nordvpn.com"}
-
-
-def test_nord_host_that_refuses_the_login_is_skipped(monkeypatch):
-    nord = _nord_hosts(monkeypatch, {"it1.nordvpn.com": 407, "it2.nordvpn.com": 0, "it3.nordvpn.com": 200})
-    assert {nord.pick_host(t) for t in "abc"} == {"it3.nordvpn.com"}
+def test_nord_sessions_share_the_host_that_accepts(monkeypatch):
+    statuses = {"it1.nordvpn.com": 407, "it2.nordvpn.com": 200, "it3.nordvpn.com": 200}
+    nord, asked = _nord_hosts(monkeypatch, statuses), []
+    monkeypatch.setattr(nord, "_status", lambda h: asked.append(h) or statuses[h])
+    assert [nord.pick_host() for _ in range(3)] == ["it2.nordvpn.com"] * 3
+    assert "it3.nordvpn.com" not in asked
+    # kept when NordVPN stops listing it, left when it refuses
+    monkeypatch.setattr(nord, "italian_hosts", lambda: ["it3.nordvpn.com"])
+    assert nord.pick_host() == "it2.nordvpn.com"
+    statuses["it2.nordvpn.com"] = 407
+    assert nord.pick_host() == "it3.nordvpn.com"
 
 
 def test_nord_error_names_every_refusal(monkeypatch):
     nord = _nord_hosts(monkeypatch, {"it1.nordvpn.com": 407, "it2.nordvpn.com": 0})
     with pytest.raises(RuntimeError, match="it1=407.*it2=no answer|it2=no answer.*it1=407"):
-        nord.pick_host("abc")
+        nord.pick_host()
 
 
 def test_nord_refusals_are_not_asked_again_until_they_expire(monkeypatch):
@@ -75,11 +78,11 @@ def test_nord_refusals_are_not_asked_again_until_they_expire(monkeypatch):
     monkeypatch.setattr(nord, "_status", lambda h: asked.append(h) or statuses[h])
     for _ in range(3):
         with pytest.raises(RuntimeError):
-            nord.pick_host("abc")
+            nord.pick_host()
     assert len(asked) == 2
     statuses["it2.nordvpn.com"] = 200
     monkeypatch.setattr(nord, "REFUSED_TTL_S", -1)
-    assert nord.pick_host("abc") == "it2.nordvpn.com"
+    assert nord.pick_host() == "it2.nordvpn.com"
 
 
 def test_nord_status_reads_the_proxys_answer(monkeypatch):

@@ -45,6 +45,7 @@ REFUSED_TTL_S = 300
 
 _hosts: tuple[float, list[str]] = (0.0, [])
 _refused: dict[str, tuple[float, str]] = {}  # host → (when, its answer)
+_current: str | None = None  # the host that last accepted us
 
 
 def configured() -> bool:
@@ -77,25 +78,25 @@ def _status(host: str) -> int:
         return 0
 
 
-def pick_host(token: str) -> str:
-    """The first host, from the one this exit token maps to, that takes our credentials.
+def pick_host() -> str:
+    """The host this process already uses, else the first listed one that takes our login.
 
-    Many of the listed hosts answer 407 to a valid login, and which ones changes within
-    minutes (2026-12-24: 7 of 8, the same pair accepted by the eighth). A session asks
-    once, when it opens, and keeps that host.
-
-    A refusal is remembered for REFUSED_TTL_S: at times every host refuses, and asking
-    all ten again for each session cost 12 s and ten more logins on a refusing account.
+    Hosts answer 407 to a valid login, and stick to it: 14 of the 168 Italian ones asked
+    twice gave the same answer twice (12 refused), those that had accepted kept
+    accepting, and one accepted a laptop while refusing production (2026-12-24). That
+    is what a cap on (client, host) pairs looks like, and a host per session, times the
+    replicas, spent it. So all sessions here share one host. A refusal is remembered
+    for REFUSED_TTL_S: asking ten hosts again for each session took 12 s.
     """
-    hosts = italian_hosts()
-    first = sum(token.encode()) % len(hosts)
+    global _current
     answers = []
-    for host in hosts[first:] + hosts[:first]:
+    for host in dict.fromkeys(filter(None, [_current, *italian_hosts()])):
         at, answer = _refused.get(host, (0.0, ""))
         if not answer or time.monotonic() - at > REFUSED_TTL_S:
             status = _status(host)
             if status == 200:
                 _refused.pop(host, None)
+                _current = host
                 return host
             answer = str(status or "no answer")
             _refused[host] = (time.monotonic(), answer)
