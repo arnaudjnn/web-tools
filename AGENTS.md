@@ -20,7 +20,8 @@ lives here is the map, the benchmark that shaped the architecture, and the traps
   `web_company_site` try Scrapling's direct browser first (`directPage`, mode `fast`,
   no challenge solve) and go to Camoufox on an error, a wall or a shell. Measured
   2026-12-24: 18 of 18 Italian sites, Consob included, answered Railway's own IP, but a
-  plain GET lost up to 88% of the words, hence a browser and not `/static`. `web_html`
+  plain GET lost up to 88% of the words, hence a browser and not `/static`, with a
+  2 s settle (`DIRECT_SETTLE_MS`: tecnocasa.it draws its listings after load). `web_html`
   and the captures keep the configured visitor. altalex.com is off the list: the
   default exit refuses its login hosts (CONNECT 409/410), a direct browser reads it.
   Camoufox also

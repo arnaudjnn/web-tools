@@ -333,7 +333,7 @@ describe('direct first (a configured Camoufox host is read without the proxy whe
       const calls = fakeSidecars({ scrapling: (p, b) => (p === '/fetch' ? page(b.url, 200, LONG) : md), camoufox: (_p, b) => ok(b.url) });
       expect((await read(tool)).isError).toBeFalsy();
       expect(calls.map((c) => `${c.host}${c.path}`)).toEqual(['scrapling/fetch', 'scrapling/markdown']);
-      expect(calls[0]!.body).toMatchObject({ mode: 'fast', timeout_ms: 20_000 });
+      expect(calls[0]!.body).toMatchObject({ mode: 'fast', timeout_ms: 20_000, wait_ms: 2_000 });
     }
   });
 

@@ -171,6 +171,10 @@ async function staticPage(url: string, opts: PageOpts): Promise<FetchedPage | nu
   }
 }
 
+// What scripts get to draw before a direct read is judged. tecnocasa.it (2026-12-24)
+// gave 76 words at load and 498 after 1 s; Camoufox's own default settle is 4 s.
+const DIRECT_SETTLE_MS = 2_000;
+
 /**
  * The direct rung for a Camoufox host: the page from Scrapling's browser on this
  * deployment's own IP, or null when it is not the page and the proxy is needed. `fast`
@@ -182,7 +186,7 @@ async function directPage(url: string, opts: PageOpts): Promise<FetchedPage | nu
       url,
       mode: 'fast',
       timeoutMs: Math.min(20_000, attemptTimeout(opts)),
-      waitMs: opts.waitMs,
+      waitMs: opts.waitMs ?? DIRECT_SETTLE_MS,
     });
     return staticUsable({ ...p, challenged: false }) ? p : null;
   } catch (err) {
