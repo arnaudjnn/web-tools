@@ -412,6 +412,23 @@ class StaticGet(unittest.TestCase):
         self.assertEqual(asked["timeout"], 15)
         self.assertFalse(asked["verify"])  # as the browser sessions: a bad certificate is still a page
         self.assertNotIn("follow_redirects", asked)  # Scrapling's "safe" default
+        self.assertNotIn("proxy", asked)
+
+    def test_the_request_names_its_exit(self):
+        self.assertEqual(app.StaticRequest(url="https://a.it/").mode, "fast")
+        self.assertEqual(app.StaticRequest(url="https://a.it/", mode="stealth").mode, "stealth")
+
+    def test_stealth_takes_the_proxy_with_a_new_session_each_time(self):
+        self.addCleanup(setattr, app, "PROXY_URL", app.PROXY_URL)
+        app.PROXY_URL = "http://me:pw_{session}@gate.test:1000"
+        one, two = app._static_proxy("stealth"), app._static_proxy("stealth")
+        self.assertEqual((one["proxy"], one["proxy_auth"][0]), ("http://gate.test:1000", "me"))
+        self.assertNotEqual(one["proxy_auth"][1], two["proxy_auth"][1])
+        app.PROXY_URL = "http://10.0.0.5:8101"
+        self.assertEqual(app._static_proxy("stealth"), {"proxy": "http://10.0.0.5:8101"})
+        app.PROXY_URL = ""
+        with self.assertRaisesRegex(RuntimeError, "PROXY_URL"):
+            app._static_proxy("stealth")
 
     def test_challenge_is_reported(self):
         out, _ = self.run_get(self.R(status=403, body=b"<title>Just a moment...</title>"))

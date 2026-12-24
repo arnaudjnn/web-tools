@@ -7,7 +7,7 @@
 //   brave    429 on every request, through the proxy or not
 //   bing     answers, but ignores `site:` for brand queries (0 profiles)
 //   mojeek, ecosia, duckduckgo   403 / 202 challenge
-//   yahoo    raw HTTP: 500.  Stealth browser: 200, 7 profiles a page, page 2
+//   yahoo    raw HTTP: 500 (as Chrome: 200, see fetchYahoo).  Stealth browser: 200, 7 profiles a page, page 2
 //            returns new people, and role words narrow it as asked
 //
 // So Yahoo has to go through Scrapling's stealth browser (Patchright Chromium on
@@ -18,7 +18,7 @@
 import domino from '@mixmark-io/domino';
 import { camoufoxRender, camoufoxSession } from './camoufox.js';
 import { log } from './log.js';
-import { scraplingFetch } from './scrapling.js';
+import { scraplingFetch, scraplingStatic } from './scrapling.js';
 
 export type YahooResult = { url: string; title: string; content: string; engine: 'yahoo'; engines: ['yahoo'] };
 
@@ -92,30 +92,49 @@ type SerpPage = { status: number; html: string };
  *  one shows only related searches). A 200 without that title is an interstitial or a
  *  changed page, not an empty answer. */
 function serpResults(res: SerpPage): YahooResult[] {
-  if (res.status !== 200) throw new YahooError(`yahoo: HTTP ${res.status}`);
+  if (res.status !== 200) throw new YahooError(`HTTP ${res.status}`);
   const results = parseYahooSerp(res.html);
   if (results.length === 0 && !/<title>[^<]*Yahoo Search Results/i.test(res.html)) {
-    throw new YahooError('yahoo: no result blocks on the page (layout changed or interstitial)');
+    throw new YahooError('no result blocks on the page (layout changed or interstitial)');
   }
   return results;
 }
 
+/** Plain GETs tried before a browser is opened, each from a new address. */
+const PLAIN_TRIES = 2;
+
+// The page as a plain GET that looks like Chrome, then in a browser. Measured 2026-12-24
+// through a rotating residential proxy: 50 of 50 searches, 6 at a time, 2.6 s and 65 KB
+// each, where a browser moves megabytes. A new address per search is also what keeps
+// Yahoo answering: one address was refused after 2 (datacenter) to 9 (VPN) searches.
 export async function fetchYahoo(query: string, page = 1): Promise<YahooResult[]> {
   const url = yahooSearchUrl(query, page);
-  let res: SerpPage;
-  try {
-    res = await scraplingFetch({ url, mode: 'stealth', timeoutMs: 40_000, waitMs: 500 });
-  } catch (err) {
-    // The sidecar failed, not Yahoo: the other browser reads the same page. Without it,
-    // one Scrapling outage was every search failing (2.5 h on 2026-12-24).
-    log(`yahoo: scrapling failed, falling back to camoufox: ${(err as Error).message}`);
+  const errors: string[] = [];
+  const failed = (how: string, err: unknown) => {
+    errors.push(`${how}: ${(err as Error).message}`);
+    log(`yahoo: ${errors.at(-1)}`);
+  };
+  for (let i = 0; i < PLAIN_TRIES; i++) {
     try {
-      res = await camoufoxRender({ url, timeoutMs: 40_000, waitMs: 500 });
-    } catch (err2) {
-      throw new YahooError(`yahoo: scrapling: ${(err as Error).message}; camoufox: ${(err2 as Error).message}`);
+      return serpResults(await scraplingStatic({ url, mode: 'stealth', timeoutMs: 12_000 }));
+    } catch (err) {
+      failed('plain', err);
+      if (!(err instanceof YahooError)) break; // the sidecar or the proxy: a new address will not help
     }
   }
-  return serpResults(res);
+  const browsers: [string, () => Promise<SerpPage>][] = [
+    ['scrapling', () => scraplingFetch({ url, mode: 'stealth', timeoutMs: 40_000, waitMs: 500 })],
+    // Without this one, a Scrapling outage was every search failing (2.5 h on 2026-12-24).
+    ['camoufox', () => camoufoxRender({ url, timeoutMs: 40_000, waitMs: 500 })],
+  ];
+  for (const [how, open] of browsers) {
+    try {
+      return serpResults(await open());
+    } catch (err) {
+      failed(how, err);
+    }
+  }
+  throw new YahooError(`yahoo: ${errors.join('; ')}`);
 }
 
 // `yahoo-it`: the same page through the exits named in SEARCH_EXITS, in order, each in a few

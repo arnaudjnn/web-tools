@@ -73,7 +73,7 @@ import os
 import re
 import time
 from enum import Enum
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Literal
 from urllib.parse import urljoin, urlsplit
 
 from fastapi import FastAPI, HTTPException
@@ -865,6 +865,8 @@ STATIC_MAX_BYTES = 5_000_000
 class StaticRequest(BaseModel):
     url: str = Field(..., description="Page URL (http/https)")
     timeout_ms: int = Field(15_000, ge=1_000, le=60_000, description="Deadline for the GET")
+    mode: Literal["fast", "stealth"] = Field(
+        "fast", description="fast = this container's own address. stealth = PROXY_URL, a new session per request")
 
 
 class StaticResponse(BaseModel):
@@ -876,14 +878,26 @@ class StaticResponse(BaseModel):
     content_type: str | None = None
 
 
-async def static_get(url: str, timeout_ms: int, get: Callable[..., Any]) -> dict:
+def _static_proxy(mode: str) -> dict:
+    """AsyncFetcher.get's proxy arguments: none on the direct exit."""
+    if mode != "stealth":
+        return {}
+    proxy = egress.parse(PROXY_URL)
+    if proxy is None:
+        raise RuntimeError("PROXY_URL must be a proxy URL (http://user:pass@host:port) for mode=stealth")
+    login = (proxy["username"], proxy["password"]) if "username" in proxy else None
+    return {"proxy": proxy["server"], **({"proxy_auth": login} if login else {})}
+
+
+async def static_get(url: str, timeout_ms: int, get: Callable[..., Any], mode: str = "fast") -> dict:
     """One impersonated GET → the StaticResponse fields. `get` is AsyncFetcher.get."""
     async with _static_slots:
         r = await asyncio.wait_for(
             # follow_redirects left at Scrapling's "safe": no redirect into a private address
             # verify=False as in the browser sessions (ignore_https_errors): an expired
             # certificate on a small site is no reason to pay for a render.
-            get(url, timeout=timeout_ms / 1000, stealthy_headers=True, retries=1, verify=False),
+            get(url, timeout=timeout_ms / 1000, stealthy_headers=True, retries=1, verify=False,
+                **_static_proxy(mode)),
             timeout=timeout_ms / 1000 + 5,
         )
     body = r.body if isinstance(r.body, (bytes, bytearray)) else str(r.body or "").encode()
@@ -909,7 +923,7 @@ async def static_endpoint(req: StaticRequest):
     from scrapling.fetchers import AsyncFetcher
 
     try:
-        return StaticResponse(**await static_get(req.url, req.timeout_ms, AsyncFetcher.get))
+        return StaticResponse(**await static_get(req.url, req.timeout_ms, AsyncFetcher.get, req.mode))
     except asyncio.TimeoutError:
         raise HTTPException(status_code=504, detail=f"[static] no answer within {req.timeout_ms} ms")
     except Exception as e:  # noqa: BLE001 - DNS, refused, TLS: the caller falls back or reports

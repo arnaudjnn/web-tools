@@ -44,25 +44,35 @@ describe('yahoo links and paging', () => {
   });
 });
 
-describe('yahoo when a sidecar fails', () => {
+describe('fetching a yahoo page', () => {
   afterEach(() => vi.unstubAllGlobals());
   const ask = () => searchSearXNG('x', { engines: 'yahoo' });
-  const down = () => ({ status: 504, json: { detail: '[stealth] hard deadline exceeded' } });
+  const down = () => ({ status: 504, json: { detail: 'hard deadline exceeded' } });
+  const page = (_p: string, b: any) => ({ json: { status: 200, url: b.url, html } });
+  const refusal = (_p: string, b: any) => ({ json: { status: 500, url: b.url, html: '' } });
+  const route = (calls: { host: string; path: string }[]) => calls.map((c) => `${c.host}${c.path}`);
+
+  it('is one plain GET through the proxy, no browser', async () => {
+    const calls = fakeSidecars({ scrapling: page });
+    expect((await ask()).length).toBeGreaterThan(0);
+    expect(route(calls)).toEqual(['scrapling/static']);
+    expect(calls[0]!.body.mode).toBe('stealth');
+  });
+
+  it('asks again from a new address when Yahoo refuses one, then opens a browser', async () => {
+    const calls = fakeSidecars({ scrapling: (p, b) => (p === '/static' ? refusal(p, b) : page(p, b)) });
+    expect((await ask()).length).toBeGreaterThan(0);
+    expect(route(calls)).toEqual(['scrapling/static', 'scrapling/static', 'scrapling/fetch']);
+  });
 
   it('reads the page with the other browser when Scrapling is down', async () => {
-    const calls = fakeSidecars({ scrapling: down, camoufox: (_p, b) => ({ json: { status: 200, url: b.url, html } }) });
+    const calls = fakeSidecars({ scrapling: down, camoufox: page });
     expect((await ask()).length).toBeGreaterThan(0);
-    expect(calls.map((c) => `${c.host}${c.path}`)).toEqual(['scrapling/fetch', 'camoufox/render']);
+    expect(route(calls)).toEqual(['scrapling/static', 'scrapling/fetch', 'camoufox/render']);
   });
 
-  it('names both causes when both are down', async () => {
-    fakeSidecars({ scrapling: down, camoufox: down });
-    await expect(ask()).rejects.toThrow(/scrapling: .*504.*camoufox: .*504/);
-  });
-
-  it("asks once when it is Yahoo that refuses: the answer is Yahoo's", async () => {
-    const calls = fakeSidecars({ scrapling: (_p, b) => ({ json: { status: 500, url: b.url, html: '' } }) });
-    await expect(ask()).rejects.toThrow('yahoo: HTTP 500');
-    expect(calls).toHaveLength(1);
+  it('names every cause when nothing answers', async () => {
+    fakeSidecars({ scrapling: (p, b) => (p === '/static' ? refusal(p, b) : down()), camoufox: down });
+    await expect(ask()).rejects.toThrow(/plain: HTTP 500.*scrapling: .*504.*camoufox: .*504/);
   });
 });

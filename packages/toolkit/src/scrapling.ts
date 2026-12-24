@@ -123,10 +123,11 @@ export function scraplingRaw(params: {
 /** web_map's sitemap half: robots.txt + sitemaps read by the sidecar with Scrapling's parser. */
 export type ScraplingSitemapResult = { urls: string[]; sitemaps_read: number; truncated: boolean };
 
-/** One GET as Chrome (Scrapling's AsyncFetcher) on the direct exit; static.ts decides if it is the page. */
-export function scraplingStatic(params: { url: string; timeoutMs?: number }): Promise<StaticPage> {
+/** One GET as Chrome (Scrapling's AsyncFetcher): on the direct exit, or through the proxy with
+ *  a new session (`stealth`). The caller decides if it is the page. */
+export function scraplingStatic(params: { url: string; timeoutMs?: number; mode?: 'fast' | 'stealth' }): Promise<StaticPage> {
   const timeoutMs = params.timeoutMs ?? 15_000;
-  return post<StaticPage>('/static', { url: params.url, timeout_ms: timeoutMs }, timeoutMs);
+  return post<StaticPage>('/static', { url: params.url, timeout_ms: timeoutMs, ...(params.mode ? { mode: params.mode } : {}) }, timeoutMs);
 }
 
 export function scraplingSitemap(params: {

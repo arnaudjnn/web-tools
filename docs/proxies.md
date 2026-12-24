@@ -34,8 +34,12 @@ Set `PROXY_URL` on Camoufox (Italian sources, forms, sessions) and on Scrapling 
 - An exit that refuses (402, 407, 429, 503) or does not answer gives
   `error: "exit_unavailable: …"` and `retry_after_s`, before any site is contacted.
 
-`SEARCH_EXITS=flat,default` on Tools is the order in which `yahoo-it` tries them. An
+`SEARCH_EXITS=default,flat` on Tools is the order in which `yahoo-it` tries them. An
 unavailable exit is skipped until its time is up.
+
+Yahoo refuses an address after a few searches, so put an exit that changes address by itself
+first. `default` is one when its URL has `{session}`: each search is then one plain GET of about
+65 KB from a new address, so even a per-GB price is small (1,000 searches are 65 MB).
 
 ## A proxy that limits logins: `services/exits`
 

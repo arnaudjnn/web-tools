@@ -96,7 +96,16 @@ lives here is the map, the benchmark that shaped the architecture, and the traps
   `SEARCH_EXITS`, in order, each in 3 warm Camoufox sessions, one search per session at a
   time (10/10 in ~1 s on a flat-fee Italian exit, 2026-12-23; 100 firms cost ~0.4 GB on a
   per-GB one). `default` in that list is plain `yahoo`, on Scrapling's stealth exit.
-  Plain `yahoo` falls back to Camoufox `/render` when Scrapling fails (not when Yahoo refuses).
+
+- **A Yahoo search is one plain GET, not a browser** (`fetchYahoo`): `/static` with
+  `mode: "stealth"`, curl_cffi as Chrome through PROXY_URL, a new session (so a new
+  address) each time; twice, then Scrapling's browser, then Camoufox's. Measured
+  2026-12-24: 50/50 searches, 6 at a time, 2.6 s and 65 KB each; "raw HTTP: 500" was a
+  client that did not look like Chrome. The address is the limit: a datacenter one is
+  refused after ~2 searches, a VPN one after ~9, so put `default` first in `SEARCH_EXITS`
+  when it rotates. **Bing answers a datacenter 40/40, with decoys** (the tax office for an
+  estate agency's name): count results that are right, never results. Brave refuses at the
+  second search.
 - `delay` is explicit-only (no hidden 2 s default), 0–60 s. `WebFetchInput.f` is
   `raw|fit` only; `css_selector` implies `fit`. Fetch-shaped `timeout_ms` max is
   90000 = Scrapling `MAX_FETCH_MS` (a vitest asserts they match); above it is a
