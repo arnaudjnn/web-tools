@@ -288,7 +288,7 @@ networks, company directories and franchise networks are never candidates.
 | `city`    | string (optional) | Town, added to the name search                                             |
 | `country` | string (optional) | ISO country of the VAT number (default `IT`)                               |
 | `limit`   | number (optional) | Candidate sites read at most per search (1–5, default 3)                   |
-| `by`      | array (optional)  | Searches to run: `vat`, `name` (default both). Yahoo refuses after some 100 searches: a batch passes `["vat"]` |
+| `by`      | array (optional)  | Searches to run: `vat`, `name` (default both, the number first) |
 | `engines` | string (optional) | Engines for every query                                                     |
 | `formats` | array (optional)  | Per site: `emails`, `phoneNumbers`, `vatNumbers` (default all), `links`   |
 

@@ -191,7 +191,10 @@ def default_spec():
 # times. Screens stay within the 1440x900 Xvfb display (a larger spoofed
 # window would be clipped by the real one). Explicit spec values always win.
 DIVERSE_OS = (("windows", 0.65), ("macos", 0.35))
-DIVERSE_SCREENS = ((1366, 768), (1440, 900), (1280, 800), (1280, 720), (1360, 768))
+# Only sizes BrowserForge has seen can be drawn: 1366x768, 1280x800 and 1360x768 fail every
+# time ("No headers based on this input can be generated", 0 of 24 each, 2026-12-24). They
+# were 3 of the 5 here, so one form launch in five failed all three attempts.
+DIVERSE_SCREENS = ((1440, 900), (1280, 720))
 
 
 def diversify(spec, rng=None):

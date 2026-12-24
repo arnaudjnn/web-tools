@@ -67,7 +67,7 @@ export const WebCompanySiteInput = z.object({
     .array(z.enum(COMPANY_SEARCHES))
     .min(1)
     .optional()
-    .describe('Which searches to run: "vat" (the quoted number), "name" (default both, the number first). Yahoo, which the name uses, refuses after some 100 searches: for a batch pass ["vat"]'),
+    .describe('Which searches to run: "vat" (the quoted number), "name" (default both, the number first)'),
   engines: z.string().optional().describe('Search engines for every query (default: "yahoo-it" for the name, SearXNG\'s for the quoted VAT number)'),
   formats: z
     .array(z.enum(COMPANY_FORMATS))

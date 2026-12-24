@@ -15,7 +15,8 @@
 // engines found some of the rest. 2026-12-24, on 243 professionals' practices: Yahoo refuses the
 // flat-fee exits after some 100 searches, for hours and at any pace, while the quoted number was
 // answered 235 times out of 235 and found two sites in three of all found. So the number is
-// searched first, and the name only when no site printing it came back.
+// searched first, and the name only when no site printing it came back. (Since the same day a
+// Yahoo search leaves from a new address each time, see yahoo.ts: a batch can use both.)
 //
 // The search and the page fetcher are injected (functions.ts wires the real ones), so this
 // file is pure logic to test.
