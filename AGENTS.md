@@ -13,8 +13,17 @@ lives here is the map, the benchmark that shaped the architecture, and the traps
 ## Two fetchers, one router
 
 - `packages/toolkit/src/routing.ts` `pickBackend` decides the backend **by host**;
-  callers never choose. Italian sources and `CAMOUFOX_HOSTS` (trustpilot, with
-  `forcedWaitMs: 20000`) → Camoufox; everything else → Scrapling. Camoufox also
+  callers never choose. `CAMOUFOX_ONLY` (trustpilot, with `forcedWaitMs: 20000`) and
+  the deployment's `CAMOUFOX_HOSTS` variable (ours: `.it`; default none) → Camoufox;
+  everything else → Scrapling. **A proxy is the last resort for reading a page**:
+  on a `CAMOUFOX_HOSTS` host, `web_fetch`, `web_crawl`, `web_map`'s homepage and
+  `web_company_site` try Scrapling's direct browser first (`directPage`, mode `fast`,
+  no challenge solve) and go to Camoufox on an error, a wall or a shell. Measured
+  2026-12-24: 18 of 18 Italian sites, Consob included, answered Railway's own IP, but a
+  plain GET lost up to 88% of the words, hence a browser and not `/static`. `web_html`
+  and the captures keep the configured visitor. altalex.com is off the list: the
+  default exit refuses its login hosts (CONNECT 409/410), a direct browser reads it.
+  Camoufox also
   owns `web_bytes`, `web_eval`, `web_spa_fetch`, forms.
 - `functions.ts` `routed()` is the one fallback: preferred sidecar first, the other
   second, the error names both causes. **Every URL tool goes through it** —
@@ -70,7 +79,7 @@ lives here is the map, the benchmark that shaped the architecture, and the traps
   `AsyncFetcher`, curl_cffi as Chrome, off the slots, 16 at once): the browser renders
   only when the plain GET is an error, a challenge (`looks_like_challenge`) or a shell
   (<400 readable characters), and a host that does not resolve is not retried in one.
-  `web_map`'s homepage too. Without `formats` nothing changed. Why: agency sites queued
+  `web_map`'s homepage too. Without `formats` there is no plain GET. Why: agency sites queued
   30–80 s each behind other renders on the one Italian browser and its per-GB exit,
   for HTML a plain GET returns in under a second.
 - **`web_company_site` (`company.ts`) answers "which site is this company's" by proof,

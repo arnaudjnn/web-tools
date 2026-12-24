@@ -121,6 +121,10 @@ CAMOUFOX_URL  = http://${{Camoufox.RAILWAY_PRIVATE_DOMAIN}}:${{Camoufox.PORT}}
 SEARXNG_URL   = http://${{SearXNG.RAILWAY_PRIVATE_DOMAIN}}:8080
 ```
 
+Optional on Tools: `CAMOUFOX_HOSTS`, the hosts or suffixes (`.it,example.com`) to read
+as the visitor Camoufox's proxy provides. Unset, only the hosts measured to need
+Camoufox go there.
+
 Reference `${{Service.PORT}}` only where the service actually **binds** it and has
 no default of its own to diverge from. That holds for the two images in this repo:
 their CMD is `uvicorn --port ${PORT}` and they deliberately ship no `ENV PORT`, so

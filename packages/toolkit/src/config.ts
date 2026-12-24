@@ -7,6 +7,8 @@ const envSchema = z.object({
   API_KEY: z.string().min(1, 'API_KEY is required'),
   SCRAPLING_URL: z.string().default('http://scrapling.railway.internal:8000'),
   CAMOUFOX_URL: z.string().default('http://camoufox.railway.internal:8000'),
+  // Hosts to read as the visitor Camoufox's proxy provides: ".it,example.com" (routing.ts).
+  CAMOUFOX_HOSTS: z.string().optional(),
   // The dedicated forms service (Camoufox-Forms: same image, CAMOUFOX_ROLE=forms).
   // Every form call goes here; unset = the shared Camoufox, as before.
   CAMOUFOX_FORMS_URL: z.string().optional(),
@@ -38,6 +40,7 @@ export const Config = {
   },
   camoufox: {
     url: env.CAMOUFOX_URL,
+    hosts: env.CAMOUFOX_HOSTS,
   },
   // form-submit, form-inspect, score-probe, warm, exit-select, exits.
   camoufoxForms: {

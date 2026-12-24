@@ -1,14 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { forcedWaitMs, isItalianSource, pickBackend } from '../src/routing.js';
+import { directFirst, forcedWaitMs, matchesHost, parseHosts, pickBackend } from '../src/routing.js';
 import { MAX_FETCH_TIMEOUT_MS } from '../src/schemas.js';
 
 describe('pickBackend', () => {
-  it('sends Italian sources to camoufox', () => {
+  it('sends the configured hosts (CAMOUFOX_HOSTS in vitest.config.ts) to camoufox', () => {
     expect(pickBackend('https://www.consob.it/web/area-pubblica')).toBe('camoufox');
     expect(pickBackend('https://giustiziatributaria.gov.it/')).toBe('camoufox');
     expect(pickBackend('https://www.altalex.com/documents')).toBe('camoufox');
-    expect(isItalianSource('https://altalex.com/')).toBe(true);
   });
 
   it('sends challenge hosts scrapling cannot clear to camoufox', () => {
@@ -40,18 +39,32 @@ describe('host rules', () => {
     expect(pickBackend('https://example.com:8443/?q=.it')).toBe('scrapling');
     expect(pickBackend('https://example.it.com/')).toBe('scrapling');
     expect(pickBackend('http://localhost.it:8080/')).toBe('camoufox');
-    expect(isItalianSource('https://example.com/')).toBe(false);
   });
 
-  it('a country-specific trustpilot under .it is Italian and still forced to wait', () => {
+  it('a country-specific trustpilot under .it is still forced to wait', () => {
     expect(pickBackend('https://it.trustpilot.com/')).toBe('camoufox');
     expect(pickBackend('https://trustpilot.it/')).toBe('camoufox');
     expect(forcedWaitMs('https://trustpilot.it/')).toBeUndefined();
   });
 
-  it('an unparseable URL is never Italian and never forced', () => {
-    expect(isItalianSource('consob.it')).toBe(false);
+  it('an unparseable URL is never matched and never forced', () => {
+    expect(matchesHost('consob.it', ['.it'])).toBe(false);
     expect(forcedWaitMs('trustpilot.com')).toBeUndefined();
+  });
+});
+
+describe('CAMOUFOX_HOSTS', () => {
+  it('reads a comma list of hosts and suffixes; unset means none', () => {
+    expect(parseHosts(' .it, Example.COM ,,')).toEqual(['.it', 'example.com']);
+    expect(parseHosts(undefined)).toEqual([]);
+    expect(parseHosts('')).toEqual([]);
+    expect(matchesHost('https://www.consob.it/', [])).toBe(false);
+  });
+
+  it('a configured host is tried direct first, one only Camoufox can read is not', () => {
+    expect(directFirst('https://www.consob.it/')).toBe(true);
+    expect(directFirst('https://it.trustpilot.com/')).toBe(false);
+    expect(directFirst('https://example.com/')).toBe(false);
   });
 });
 

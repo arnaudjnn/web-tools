@@ -38,7 +38,9 @@ import urllib.request
 from collections import defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from health import TOOLS_URL, api_key  # noqa: E402
+from health import api_key, tools_url  # noqa: E402
+
+TOOLS_URL = ""  # empty: the linked deployment (health.tools_url)
 
 # name -> (description, setup, probe body factory(run_tag, i)).
 # setup: None | ("warm", {...}) | ("select", {...}) — run once per bench run.
@@ -114,7 +116,7 @@ def call(tool: str, body: dict, key: str, timeout: float | None = None):
     """
     total = float(timeout if timeout is not None else budget_s(tool, body))
     req = urllib.request.Request(
-        f"{TOOLS_URL}/api/v0/{tool}", data=json.dumps(body).encode(),
+        f"{TOOLS_URL or tools_url()}/api/v0/{tool}", data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
     started = time.time()
     box: dict = {}

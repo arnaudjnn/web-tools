@@ -79,10 +79,12 @@ solving is paid for only on evidence. A small body carrying a known
 interstitial title with a 403/429/503 gets retried once in `solve`, and the
 response reports `escalated: true`.
 
-So: **Scrapling owns fetch, markdown and captures; Camoufox owns the Italian
-exit.** Every URL tool — `web_fetch`, `web_html`, `web_crawl`, `web_screenshot`,
-`web_pdf`, `web_execute_js` — routes by host (Italian and bot-walled hosts to
-Camoufox, the rest to Scrapling). When one backend fails, the other is the
+So: **Scrapling owns fetch, markdown and captures; Camoufox owns the
+proxied exit.** (The measurements above are from a deployment with an Italian one.) Every URL tool — `web_fetch`, `web_html`, `web_crawl`, `web_screenshot`,
+`web_pdf`, `web_execute_js` — routes by host (the ones named in
+`CAMOUFOX_HOSTS` and the bot-walled ones to Camoufox, the rest to Scrapling).
+The proxy is the last resort for reading a page: `web_fetch` and `web_crawl` try a
+direct browser first even on those hosts. When one backend fails, the other is the
 fallback in both directions; if both fail, the error names both causes. HTML is
 rendered to markdown by Scrapling's CPU-only `/markdown`, or locally in the
 Tools process (turndown) when Scrapling is down, so `web_fetch`, `web_crawl`
@@ -118,8 +120,9 @@ Returns a JSON array of `{ url, title, description }` results.
 ### `web_fetch`
 
 Fetch a single URL and return its content as clean markdown. Fetched and
-rendered by Scrapling (`/fetch` + `/markdown`); Italian and bot-walled hosts
-route through Camoufox.
+rendered by Scrapling (`/fetch` + `/markdown`). Hosts in `CAMOUFOX_HOSTS` are
+tried in a direct browser first, and read through Camoufox's proxy only when that
+does not return the page (an error, a wall, an empty shell).
 
 | Parameter | Type              | Description                                                              |
 | --------- | ----------------- | ------------------------------------------------------------------------ |
@@ -895,6 +898,7 @@ broken or open.
 | `SEARXNG_URL` | No | SearXNG URL (default: `http://searxng.railway.internal:8080`) |
 | `SCRAPLING_URL` | No | Scrapling URL (default: `http://scrapling.railway.internal:8000`) |
 | `CAMOUFOX_URL` | No | Camoufox URL (default: `http://camoufox.railway.internal:8000`) |
+| `CAMOUFOX_HOSTS` | No | Hosts to read as the visitor Camoufox's proxy provides: `example.com` (with its subdomains) or a suffix such as `.it`, comma-separated. `web_fetch` and `web_crawl` still try a direct browser first. Default: none |
 | `CAMOUFOX_FORMS_URL` | No | Forms-only Camoufox (`CAMOUFOX_ROLE=forms`) that takes every form call (default: `CAMOUFOX_URL`) |
 | `SEARXNG_ENGINES` | No | Default engines (e.g. `"brave,bing"`) |
 | `PROXY_URL` | No | Rotating residential proxy. Set on the **SearXNG**, **Scrapling** and **Camoufox** services, not the server. US-geo for Scrapling, **IT-geo** for Camoufox. |

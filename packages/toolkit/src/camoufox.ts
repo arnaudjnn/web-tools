@@ -66,7 +66,7 @@ export type CamoufoxFormInspect = {
   exit_session: string;
 };
 
-/** Fully-rendered DOM through the Italian residential exit. */
+/** Fully-rendered DOM through the default proxy exit. */
 export function camoufoxRender(params: {
   url: string;
   waitUntil?: string;

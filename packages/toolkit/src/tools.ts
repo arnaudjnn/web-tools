@@ -42,8 +42,8 @@ export const tools: ToolDefinition[] = [
     name: 'web_fetch',
     description:
       'Fetch a URL and return its content as clean markdown, fetched and rendered by the ' +
-      'Scrapling sidecar (residential egress + JS-challenge solving). Italian and ' +
-      'bot-walled sources route through the Italian residential Firefox. Pass `formats` ' +
+      'Scrapling sidecar (JS-challenge solving included). Sites that refuse a direct visitor are ' +
+      'read through the deployment\'s proxy. Pass `formats` ' +
       '(as Firecrawl\'s /scrape) for JSON with links, emails, phoneNumbers or vatNumbers too.',
     parameters: WebFetchInput,
     annotations: {
@@ -83,8 +83,8 @@ export const tools: ToolDefinition[] = [
   {
     name: 'web_pdf',
     description:
-      'Convert a URL to PDF (Chromium print-to-PDF; Italian sources are rendered by the Italian ' +
-      'residential browser first). Returned as an embedded PDF resource (REST: base64 text).',
+      'Convert a URL to PDF (Chromium print-to-PDF; sites configured for ' +
+      'the proxied browser are rendered there first). Returned as an embedded PDF resource (REST: base64 text).',
     parameters: WebPdfInput,
     annotations: {
       readOnlyHint: true,
@@ -291,8 +291,8 @@ export const tools: ToolDefinition[] = [
   {
     name: 'web_session',
     description:
-      'Drive a NAMED browser page that persists between calls, on a sticky Italian residential ' +
-      'exit: run steps (goto, click, fill, wait_url, eval…) and get one result per step. For ' +
+      'Drive a NAMED browser page that persists between calls, on a sticky ' +
+      'proxy exit: run steps (goto, click, fill, wait_url, eval…) and get one result per step. For ' +
       'logins whose steps are split by your own wait (an SMS code), then same-origin fetches via ' +
       'eval in the logged-in page. Sessions end on idle (30 min), eviction or redeploy: an ' +
       '"error":"no_session" (with create:false) means log in again. close:true ends it.',

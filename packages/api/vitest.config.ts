@@ -13,6 +13,7 @@ export default defineConfig({
       API_KEY: 'test-key',
       SCRAPLING_URL: 'http://scrapling.test:8000',
       CAMOUFOX_URL: 'http://camoufox.test:8000',
+      CAMOUFOX_HOSTS: '.it, Altalex.com',
       SEARXNG_URL: 'http://searxng.test:8080',
     },
     coverage: {

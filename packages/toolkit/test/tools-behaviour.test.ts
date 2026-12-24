@@ -321,6 +321,41 @@ describe('static first (formats read what the HTML says)', () => {
   });
 });
 
+describe('direct first (a configured Camoufox host is read without the proxy when it can be)', () => {
+  const LONG = `<html><body><p>${'Testo della pagina ufficiale. '.repeat(30)}</p></body></html>`;
+  const ok = (url: string) => ({ json: { url, status: 200, html: LONG, size: LONG.length } });
+  const md = { json: { markdown: 'md' } };
+  const read = (tool: 'web_fetch' | 'web_crawl') =>
+    tool === 'web_fetch' ? functionMap.web_fetch({ url: 'https://www.ente.it/' }) : functionMap.web_crawl({ urls: ['https://www.ente.it/'] });
+
+  it('web_fetch and web_crawl take the direct browser\'s page, with no challenge solve', async () => {
+    for (const tool of ['web_fetch', 'web_crawl'] as const) {
+      const calls = fakeSidecars({ scrapling: (p, b) => (p === '/fetch' ? page(b.url, 200, LONG) : md), camoufox: (_p, b) => ok(b.url) });
+      expect((await read(tool)).isError).toBeFalsy();
+      expect(calls.map((c) => `${c.host}${c.path}`)).toEqual(['scrapling/fetch', 'scrapling/markdown']);
+      expect(calls[0]!.body).toMatchObject({ mode: 'fast', timeout_ms: 20_000 });
+    }
+  });
+
+  it('a refusal, an empty shell or a failure goes to the proxy', async () => {
+    for (const direct of [
+      (u: string) => page(u, 403, LONG),
+      (u: string) => page(u, 200, '<div id="root"></div>'),
+      () => ({ status: 503, json: { detail: 'busy' } }),
+    ]) {
+      const calls = fakeSidecars({ scrapling: (p, b) => (p === '/fetch' ? direct(b.url) : md), camoufox: (_p, b) => ok(b.url) });
+      expect((await read('web_fetch')).isError).toBeFalsy();
+      expect(calls.map((c) => `${c.host}${c.path}`)).toEqual(['scrapling/fetch', 'camoufox/render', 'scrapling/markdown']);
+    }
+  });
+
+  it('web_html keeps the visitor it was configured with', async () => {
+    const calls = fakeSidecars({ camoufox: (_p, b) => ok(b.url) });
+    expect(bodyOf(await functionMap.web_html({ url: 'https://www.ente.it/' })).mode).toBe('camoufox');
+    expect(calls.map((c) => c.host)).toEqual(['camoufox']);
+  });
+});
+
 describe('web_map', () => {
   it('reads sitemaps through the sidecar\'s /sitemap and the homepage through /fetch, ranked by search', async () => {
     const calls = fakeSidecars({

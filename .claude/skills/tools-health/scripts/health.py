@@ -12,7 +12,9 @@ assert on the `mode` field and the result count, not on liveness.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
+import os
 import re
 import subprocess
 import sys
@@ -20,8 +22,8 @@ import time
 import urllib.error
 import urllib.request
 
-PROJECT = "3375ebc9-cb5f-42ac-999d-b1d3b8feb5ef"  # web-tools
-TOOLS_URL = "https://tools-production-d199.up.railway.app"
+# The deployment is the linked Railway project; these override it:
+#   WEB_TOOLS_URL, WEB_TOOLS_API_KEY
 SERVICES = ["Tools", "SearXNG", "Scrapling", "Camoufox", "Exits"]  # Exits is optional
 
 # signature -> what it means. Every one was observed in production; see
@@ -61,19 +63,30 @@ def sh(cmd: list[str], timeout: int = 120) -> str:
         return f"__ERROR__ {e}"
 
 
-def api_key() -> str | None:
-    import os
+@functools.lru_cache(maxsize=1)
+def tools_vars() -> dict:
+    """The Tools service's variables in the linked project ({} when not linked)."""
+    try:
+        r = subprocess.run(["railway", "variables", "-s", "Tools", "--json"], capture_output=True,
+                           text=True, timeout=60, stdin=subprocess.DEVNULL)
+        return json.loads(r.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
 
-    if os.environ.get("WEB_TOOLS_API_KEY"):
-        return os.environ["WEB_TOOLS_API_KEY"]
-    out = sh(["railway", "variables", "-s", "Tools", "--kv"])
-    m = re.search(r"^API_KEY=(\S+)", out, re.M)
-    return m.group(1) if m else None
+
+def api_key() -> str | None:
+    return os.environ.get("WEB_TOOLS_API_KEY") or tools_vars().get("API_KEY")
+
+
+def tools_url() -> str:
+    """Where Tools answers, without a trailing slash; "" when nothing says."""
+    domain = tools_vars().get("RAILWAY_PUBLIC_DOMAIN") if not os.environ.get("WEB_TOOLS_URL") else None
+    return (os.environ.get("WEB_TOOLS_URL") or (f"https://{domain}" if domain else "")).rstrip("/")
 
 
 def call_tool(tool: str, body: dict, key: str, timeout: int = 120):
     req = urllib.request.Request(
-        f"{TOOLS_URL}/api/v0/{tool}",
+        f"{tools_url()}/api/v0/{tool}",
         data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
     )
@@ -158,15 +171,16 @@ def check_probes(findings: list[dict], key: str) -> None:
 
 
 def check_probes_deep(findings: list[dict], key: str) -> None:
-    # An Italian host must be served by camoufox; anything else means that
-    # sidecar is unreachable and we are fetching from the wrong country.
+    # web_eval runs on Camoufox only, with no fallback: an answer proves the sidecar
+    # and its exit, whatever hosts this deployment routes there (CAMOUFOX_HOSTS).
     try:
-        res, secs = call_tool("web_html", {"url": "https://www.ivass.it/", "timeout_ms": 90000}, key, 150)
-        env = json.loads(res["content"][0]["text"])
-        if env.get("mode") != "camoufox":
+        res, secs = call_tool("web_eval", {"url": "https://example.com/", "js": "document.title",
+                                           "wait_until": "domcontentloaded", "wait_ms": 0,
+                                           "timeout_ms": 60000}, key, 120)
+        if res.get("isError") or "Example Domain" not in res["content"][0]["text"]:
             findings.append({"check": "probe", "service": "Camoufox", "severity": "error",
-                             "detail": f"italian host served by mode={env.get('mode')} "
-                                       f"(expected camoufox)", "action": "redeploy"})
+                             "detail": f"web_eval gave no page: {res['content'][0]['text'][:150]}",
+                             "action": "redeploy"})
     except Exception as e:
         findings.append({"check": "probe", "service": "Camoufox", "severity": "error",
                          "detail": f"camoufox probe failed: {type(e).__name__}", "action": "redeploy"})
@@ -224,7 +238,6 @@ def check_sidecar_wedge(findings: list[dict]) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--project", default=PROJECT, help="Railway project id (default: web-tools)")
     ap.add_argument("--fast", action="store_true",
                     help="status + two probes only; no log scan, no deep probes (for a SessionStart hook)")
     ap.add_argument("--json", action="store_true")
@@ -233,6 +246,9 @@ def main() -> int:
     key = api_key()
     if not key:
         print("tools-health: cannot read API_KEY (set WEB_TOOLS_API_KEY or `railway link`)")
+        return 2
+    if not tools_url():
+        print("tools-health: Tools has no public domain (set WEB_TOOLS_URL or `railway link`)")
         return 2
 
     findings: list[dict] = []
@@ -244,7 +260,7 @@ def main() -> int:
         check_sidecar_wedge(findings)
 
     if args.json:
-        print(json.dumps({"project": args.project, "findings": findings}, indent=1))
+        print(json.dumps({"url": tools_url(), "findings": findings}, indent=1))
     else:
         errors = [f for f in findings if f["severity"] == "error"]
         warns = [f for f in findings if f["severity"] == "warn"]

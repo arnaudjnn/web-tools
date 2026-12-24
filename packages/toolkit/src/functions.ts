@@ -21,7 +21,7 @@ import { isDeadSite, staticUsable } from './static.js';
 import { renderMarkdown } from './markdown.js';
 import { findCompanySite } from './company.js';
 import { mapSite } from './map.js';
-import { forcedWaitMs, pickBackend, type Backend } from './routing.js';
+import { directFirst, forcedWaitMs, pickBackend, type Backend } from './routing.js';
 import type {
   WebArchiveInput,
   WebBytesInput,
@@ -118,6 +118,8 @@ type PageOpts = {
   freshIp?: boolean;
   /** Try one plain GET first and render only if it is not the page (static.ts). */
   staticFirst?: boolean;
+  /** On a Camoufox host, try a direct browser first (routing.ts). Page reads only. */
+  directFirst?: boolean;
 };
 
 // What a sidecar call may cost above its own timeout before the client aborts
@@ -169,10 +171,34 @@ async function staticPage(url: string, opts: PageOpts): Promise<FetchedPage | nu
   }
 }
 
+/**
+ * The direct rung for a Camoufox host: the page from Scrapling's browser on this
+ * deployment's own IP, or null when it is not the page and the proxy is needed. `fast`
+ * is named so the sidecar does not spend a challenge solve that Camoufox makes useless.
+ */
+async function directPage(url: string, opts: PageOpts): Promise<FetchedPage | null> {
+  try {
+    const p = await scraplingFetch({
+      url,
+      mode: 'fast',
+      timeoutMs: Math.min(20_000, attemptTimeout(opts)),
+      waitMs: opts.waitMs,
+    });
+    return staticUsable({ ...p, challenged: false }) ? p : null;
+  } catch (err) {
+    log(`direct browser failed, using the proxy: ${errMsg(err)}`);
+    return null;
+  }
+}
+
 /** Every page consumer (web_fetch, web_html, web_crawl) fetches through here. */
 async function fetchPage(url: string, opts: PageOpts = {}): Promise<FetchedPage> {
   if (opts.staticFirst) {
     const page = await staticPage(url, opts);
+    if (page) return page;
+  }
+  if (opts.directFirst && directFirst(url)) {
+    const page = await directPage(url, opts);
     if (page) return page;
   }
   return routed(url, 'fetchPage', {
@@ -194,7 +220,7 @@ export async function web_search(params: z.infer<typeof WebSearchInput>): Promis
   for (let i = 0; i < results.length; i += SEARCH_SCRAPE_CONCURRENCY) {
     await Promise.all(results.slice(i, i + SEARCH_SCRAPE_CONCURRENCY).map(async (r, j) => {
       try {
-        const page = await fetchPage(r.url, { timeoutMs: 30_000, staticFirst: true });
+        const page = await fetchPage(r.url, { timeoutMs: 30_000, staticFirst: true, directFirst: true });
         out[i + j] = { ...(await pageResult(r.url, page, formats)), title: r.title, description: r.description };
       } catch (err) {
         out[i + j] = { ...r, status_code: 0, success: false, error: errMsg(err) };
@@ -211,7 +237,7 @@ export async function web_company_site(params: z.infer<typeof WebCompanySiteInpu
   return data(await findCompanySite(params, {
     search: (query, engines) => searchSearXNG(query, { limit: 10, engines }),
     page: async (url, deadlineAt) => {
-      const p = await fetchPage(url, { timeoutMs: 30_000, deadlineAt, staticFirst: true });
+      const p = await fetchPage(url, { timeoutMs: 30_000, deadlineAt, staticFirst: true, directFirst: true });
       return { status: p.status, url: p.url || url, html: p.html };
     },
     sitemapPages: async (domain) => {
@@ -248,7 +274,7 @@ export async function web_fetch(params: z.infer<typeof WebFetchInput>): Promise<
   // fetcher's own stability wait is the whole story (no hidden default).
   const delayMs = params.delay && params.delay > 0 ? Math.round(params.delay * 1000) : undefined;
   // Formats read what the HTML says, so a plain GET serves most pages (static.ts).
-  const page = await fetchPage(params.url, { timeoutMs: 60_000, waitMs: delayMs, staticFirst: !!params.formats && !delayMs });
+  const page = await fetchPage(params.url, { timeoutMs: 60_000, waitMs: delayMs, staticFirst: !!params.formats && !delayMs, directFirst: true });
   // Formats asked for: one JSON page, as a web_crawl result (Firecrawl's /scrape).
   if (params.formats) {
     const r = await pageResult(params.url, page, params.formats);
@@ -307,7 +333,7 @@ export async function web_crawl(params: z.infer<typeof WebCrawlInput>): Promise<
   const deadlineAt = Date.now() + CRAWL_DEADLINE_MS;
   const crawlOne = async (url: string): Promise<Record<string, unknown>> => {
     try {
-      const page = await fetchPage(url, { timeoutMs: params.timeout_ms ?? 60_000, deadlineAt, staticFirst: !!params.formats });
+      const page = await fetchPage(url, { timeoutMs: params.timeout_ms ?? 60_000, deadlineAt, staticFirst: !!params.formats, directFirst: true });
       return await pageResult(url, page, params.formats ?? ['markdown'], params.css_selector);
     } catch (err) {
       log(`web_crawl: ${url} failed:`, errMsg(err));
@@ -332,7 +358,7 @@ export async function web_map(params: z.infer<typeof WebMapInput>): Promise<Tool
   const r = await mapSite(params, {
     sitemaps: (root, limit) => scraplingSitemap({ url: root, limit, maxSitemaps: 10, timeoutMs: 30_000 }),
     page: async (url) => {
-      const p = await fetchPage(url, { timeoutMs: 60_000, staticFirst: true });
+      const p = await fetchPage(url, { timeoutMs: 60_000, staticFirst: true, directFirst: true });
       return { status: p.status, url: p.url || url, html: p.html };
     },
   });

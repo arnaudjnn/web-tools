@@ -14,7 +14,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -22,7 +21,9 @@ import urllib.request
 
 STATE = os.path.expanduser("~/.tools-health-state.json")
 REDEPLOY_COOLDOWN_S = 900  # 15 min: long enough that a crashloop is not amplified
-TOOLS_URL = "https://tools-production-d199.up.railway.app"
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from health import api_key, tools_url  # noqa: E402
 
 
 def sh(cmd: list[str], timeout: int = 300) -> str:
@@ -45,13 +46,6 @@ def save_state(s: dict) -> None:
         json.dump(s, open(STATE, "w"))
     except Exception:
         pass
-
-
-def api_key() -> str | None:
-    if os.environ.get("WEB_TOOLS_API_KEY"):
-        return os.environ["WEB_TOOLS_API_KEY"]
-    m = re.search(r"^API_KEY=(\S+)", sh(["railway", "variables", "-s", "Tools", "--kv"]), re.M)
-    return m.group(1) if m else None
 
 
 def redeploy(service: str, apply: bool) -> str:
@@ -81,7 +75,7 @@ def recycle(apply: bool) -> str:
         return "SKIP recycle: no API key"
     try:
         req = urllib.request.Request(
-            f"{TOOLS_URL}/api/v0/web_recycle", data=b"{}",
+            f"{tools_url()}/api/v0/web_recycle", data=b"{}",
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
         with urllib.request.urlopen(req, timeout=180) as r:
             r.read()

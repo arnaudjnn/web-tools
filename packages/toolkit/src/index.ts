@@ -10,7 +10,7 @@ export type { AgentResult, AgentStep, AgentOutcome } from './agent.js';
 export { Config } from './config.js';
 export { log, errMsg } from './log.js';
 export { getStats } from './stats.js';
-export { pickBackend, isItalianSource, forcedWaitMs } from './routing.js';
+export { pickBackend, forcedWaitMs } from './routing.js';
 export type { Backend } from './routing.js';
 export { renderMarkdown, renderMarkdownLocal } from './markdown.js';
 export { extractFormats, FORMATS, vatNumbersIn, emailsIn, phoneNumbersIn } from './extract.js';

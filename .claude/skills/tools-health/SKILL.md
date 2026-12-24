@@ -6,7 +6,8 @@ description: Check whether the web-tools Railway stack is actually working and h
 # tools-health
 
 Diagnose and repair the web-tools stack: `Tools`, `SearXNG`,
-`Scrapling`, `Camoufox`, `Redis` in project `3375ebc9-cb5f-42ac-999d-b1d3b8feb5ef`.
+`Scrapling`, `Camoufox`, `Redis`, in the Railway project this directory is linked
+to (`railway link`). `WEB_TOOLS_URL` and `WEB_TOOLS_API_KEY` override what the link says.
 
 ## Why liveness checks are not enough here
 
@@ -22,8 +23,8 @@ interpreting anything; it maps each signature to its confirmed cause and fix.
 
 ## Workflow
 
-1. **Confirm the project is linked.** `railway status` should print
-   `Project: web-tools`. If not, ask the user to run `! railway link` (it is
+1. **Confirm the project is linked.** `railway status` should print the
+   project to check. If not, ask the user to run `! railway link` (it is
    interactive).
 
 2. **Diagnose.** Read-only, ~60s:
