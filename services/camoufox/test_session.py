@@ -47,6 +47,7 @@ def _nord_hosts(monkeypatch, statuses):
     import time
     import nord_relay
     monkeypatch.setattr(nord_relay, "_hosts", (time.monotonic(), list(statuses)))
+    monkeypatch.setattr(nord_relay, "_refused", {})
     monkeypatch.setattr(nord_relay, "_status", statuses.get)
     return nord_relay
 
@@ -66,6 +67,19 @@ def test_nord_error_names_every_refusal(monkeypatch):
     nord = _nord_hosts(monkeypatch, {"it1.nordvpn.com": 407, "it2.nordvpn.com": 0})
     with pytest.raises(RuntimeError, match="it1=407.*it2=no answer|it2=no answer.*it1=407"):
         nord.pick_host("abc")
+
+
+def test_nord_refusals_are_not_asked_again_until_they_expire(monkeypatch):
+    statuses = {"it1.nordvpn.com": 407, "it2.nordvpn.com": 407}
+    nord, asked = _nord_hosts(monkeypatch, statuses), []
+    monkeypatch.setattr(nord, "_status", lambda h: asked.append(h) or statuses[h])
+    for _ in range(3):
+        with pytest.raises(RuntimeError):
+            nord.pick_host("abc")
+    assert len(asked) == 2
+    statuses["it2.nordvpn.com"] = 200
+    monkeypatch.setattr(nord, "REFUSED_TTL_S", -1)
+    assert nord.pick_host("abc") == "it2.nordvpn.com"
 
 
 def test_nord_status_reads_the_proxys_answer(monkeypatch):

@@ -41,8 +41,10 @@ _HOSTS_URL = ("https://api.nordvpn.com/v1/servers/recommendations"
               "?filters[country_id]=106&filters[servers_technologies][identifier]=proxy_ssl&limit=10")
 _HOSTS_TTL_S = 3600
 PROBE_TIMEOUT_S = 5
+REFUSED_TTL_S = 300
 
 _hosts: tuple[float, list[str]] = (0.0, [])
+_refused: dict[str, tuple[float, str]] = {}  # host → (when, its answer)
 
 
 def configured() -> bool:
@@ -81,16 +83,24 @@ def pick_host(token: str) -> str:
     Many of the listed hosts answer 407 to a valid login, and which ones changes within
     minutes (2026-12-24: 7 of 8, the same pair accepted by the eighth). A session asks
     once, when it opens, and keeps that host.
+
+    A refusal is remembered for REFUSED_TTL_S: at times every host refuses, and asking
+    all ten again for each session cost 12 s and ten more logins on a refusing account.
     """
     hosts = italian_hosts()
     first = sum(token.encode()) % len(hosts)
-    refused = []
+    answers = []
     for host in hosts[first:] + hosts[:first]:
-        status = _status(host)
-        if status == 200:
-            return host
-        refused.append(f"{host.split('.')[0]}={status or 'no answer'}")
-    raise RuntimeError(f"NordVPN: no Italian host took our credentials ({', '.join(refused)})")
+        at, answer = _refused.get(host, (0.0, ""))
+        if not answer or time.monotonic() - at > REFUSED_TTL_S:
+            status = _status(host)
+            if status == 200:
+                _refused.pop(host, None)
+                return host
+            answer = str(status or "no answer")
+            _refused[host] = (time.monotonic(), answer)
+        answers.append(f"{host.split('.')[0]}={answer}")
+    raise RuntimeError(f"NordVPN: no Italian host took our credentials ({', '.join(answers)})")
 
 
 # Shared with every relay (proxy_relay.py); kept under these names for callers and tests.

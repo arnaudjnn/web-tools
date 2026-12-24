@@ -276,7 +276,8 @@ The Italian-residential browser: `/render`, `/eval`, `/screenshot`, `/spa-fetch`
   the target's own TLS stays end to end).
   - The host is sticky per exit token, and one that answers 407 is skipped: many
     listed hosts refuse a valid login, and which ones changes within minutes
-    (2026-12-24, 7 of 8). A 407 is not proof that the credentials are wrong.
+    (2026-12-24, 7 of 8). A 407 is not proof that the credentials are wrong;
+    at times every host refuses. A refusal is remembered 5 min, per replica.
   - The sessions' browser launches through the first session's own proxy, so
     the launch's geoip lookup no longer needs Evomi.
   - Needs `NORD_SOCKS_USER` / `NORD_SOCKS_PASS` (NordVPN service credentials) on
