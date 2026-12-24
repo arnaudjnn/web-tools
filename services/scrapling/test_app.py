@@ -229,6 +229,31 @@ class Endpoints(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((r.status, r.escalated), (403, False))
         self.assertEqual(app.healthz()["busy_age_s"], {})  # the solver is not left running
 
+    async def test_a_site_just_not_solved_is_not_tried_again_for_a_while(self):
+        solves = []
+
+        async def wall(n, url, kw):
+            return self.page(url, 403, "<title>Just a moment...</title>")
+
+        async def solver(n, url, kw):
+            solves.append(url)
+            if "later" in url:
+                return self.page(url, 200, "<p>welcome</p>")
+            raise RuntimeError("No Cloudflare challenge found.")
+
+        self.use(wall)
+        self.use(solver, app.Mode.SOLVE)
+        self.addCleanup(app._unsolved.clear)
+        for path in ("a", "b"):
+            r = await app.fetch(app.FetchRequest(url=f"https://wall.test/{path}"))
+            self.assertEqual((r.status, r.escalated), (403, False))
+        await app.fetch(app.FetchRequest(url="https://other.test/"))
+        self.assertEqual(solves, ["https://wall.test/a", "https://other.test/"])
+        app._unsolved["wall.test"] = 0  # its time is up
+        r = await app.fetch(app.FetchRequest(url="https://wall.test/later"))
+        self.assertEqual((r.status, r.escalated), (200, True))
+        self.assertNotIn("wall.test", app._unsolved)
+
     async def test_a_script_that_throws_is_the_callers_400(self):
         class Page:
             async def evaluate(self, script):

@@ -14,7 +14,10 @@ The rules, all of them here:
   - a page's error costs the page, never the browser its neighbours are using;
   - a browser that died, ignores cancellation, overruns repeatedly or has served
     `max_uses` runs is retired: new runs get a fresh one at once, and the old one
-    is closed when its last run ends.
+    is closed when its last run ends;
+  - a launch has a limit too, and nothing of a closed browser stays running (procs.py);
+  - browsers that keep dying before they serve anything are the container's fault, which
+    only a restart cures: `on_broken` is called.
 """
 
 from __future__ import annotations
@@ -25,6 +28,8 @@ import re
 import time
 from typing import Any, Awaitable, Callable
 
+import procs
+
 log = logging.getLogger("scrapling-svc")
 
 # The browser (or its driver) is gone, as opposed to "this page failed".
@@ -34,7 +39,11 @@ _BROWSER_GONE = re.compile(
     re.I,
 )
 
+# The same, when no site can be to blame: the browser could not even open a page.
+_NEVER_WORKED = re.compile(r"Browser(Context|Type)?\.(new_page|new_context|launch)|Connection closed", re.I)
+
 OVERRUN_LIMIT = 3  # overruns in a row, with no success between them
+BROKEN_LIMIT = 5  # browsers in a row that never served a page, whatever the mode
 
 
 class Busy(Exception):
@@ -46,10 +55,12 @@ class Overrun(Exception):
 
 
 class _Browser:
-    def __init__(self, session: Any):
+    def __init__(self, session: Any, drivers: set[int]):
         self.session = session
+        self.drivers, self.groups = drivers, procs.groups(drivers)
         self.users = 0
         self.served = 0
+        self.worked = False
         self.overruns = 0
         self.retired = False
 
@@ -58,6 +69,8 @@ class BrowserPool:
     # Two browsers must not launch at once in one process ("Racing with another
     # loop to spawn a process"), so the lock is shared by every pool.
     _launch_lock = asyncio.Lock()
+    _broken = 0  # browsers in a row that never worked: the container's state, so shared too
+    on_broken: Callable[[], None] = staticmethod(lambda: None)
 
     def __init__(
         self,
@@ -67,6 +80,7 @@ class BrowserPool:
         queue_s: float,
         cancel_grace_s: float = 5.0,
         max_uses: int = 500,
+        launch_s: float = 45.0,
     ):
         self.name = name
         self.slots = slots
@@ -74,6 +88,7 @@ class BrowserPool:
         self._queue_s = queue_s
         self._cancel_grace_s = cancel_grace_s
         self._max_uses = max_uses
+        self._launch_s = launch_s
         self._sem = asyncio.Semaphore(slots)
         self._browser: _Browser | None = None
         self._launching: asyncio.Task | None = None
@@ -136,9 +151,13 @@ class BrowserPool:
         try:
             result = await job(browser.session)
             browser.overruns = 0
+            browser.worked = True
+            BrowserPool._broken = 0
             return result
         except Exception as e:
             if _BROWSER_GONE.search(str(e)):
+                if not browser.worked and not browser.retired and _NEVER_WORKED.search(str(e)):
+                    self._note_broken()
                 self._retire(browser, str(e).splitlines()[0][:120])
             raise
         finally:
@@ -160,12 +179,36 @@ class BrowserPool:
         try:
             async with BrowserPool._launch_lock:
                 session = self._open_session()
-                await session.start()
-            self._browser = _Browser(session)
+                before = procs.drivers()
+                try:
+                    await self._start(session)
+                except BaseException:
+                    ours = procs.drivers() - before
+                    procs.kill(ours, procs.groups(ours))
+                    self._note_broken()
+                    raise
+                self._browser = _Browser(session, procs.drivers() - before)
             log.info("browser ready mode=%s slots=%d", self.name, self.slots)
             return self._browser
         finally:
             self._launching = None
+
+    async def _start(self, session: Any) -> None:
+        """Start it, or give up: a launch that hangs holds the lock every pool needs."""
+        task = asyncio.create_task(session.start())
+        # wait(), not wait_for(): a launch that ignores the cancel must not hold us.
+        await asyncio.wait({task}, timeout=self._launch_s)
+        if not task.done():
+            task.cancel()
+            raise RuntimeError(f"the browser did not start within {self._launch_s:.0f}s")
+        task.result()
+
+    @staticmethod
+    def _note_broken() -> None:
+        BrowserPool._broken += 1
+        if BrowserPool._broken == BROKEN_LIMIT:
+            log.error("%d browsers in a row never served a page", BrowserPool._broken)
+            BrowserPool.on_broken()
 
     def _retire(self, browser: _Browser, why: str, force: bool = False) -> None:
         if not browser.retired:
@@ -173,7 +216,8 @@ class BrowserPool:
             if self._browser is browser:
                 self._browser = None
             log.warning("retiring %s browser: %s", self.name, why)
-        if force:
+        # Its last run may already be over: then nothing else would ever close it.
+        if force or browser.users == 0:
             self._close(browser)
 
     def _close_if_idle(self, browser: _Browser) -> None:
@@ -190,6 +234,8 @@ class BrowserPool:
                 await asyncio.wait_for(session.close(), 15)
             except Exception as e:  # noqa: BLE001 - it is being thrown away
                 log.warning("closing a retired %s browser: %s", self.name, e or type(e).__name__)
+            if left := procs.kill(browser.drivers, browser.groups):
+                log.warning("a closed %s browser had left %d processes running", self.name, left)
 
         task = asyncio.create_task(close())
         self._closing.add(task)

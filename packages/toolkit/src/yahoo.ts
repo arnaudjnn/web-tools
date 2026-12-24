@@ -16,7 +16,8 @@
 // "Experience: X · Location: Y" snippet shape Google used, so consumers that
 // parse employer and location from snippets keep working unchanged.
 import domino from '@mixmark-io/domino';
-import { camoufoxSession } from './camoufox.js';
+import { camoufoxRender, camoufoxSession } from './camoufox.js';
+import { log } from './log.js';
 import { scraplingFetch } from './scrapling.js';
 
 export type YahooResult = { url: string; title: string; content: string; engine: 'yahoo'; engines: ['yahoo'] };
@@ -100,7 +101,20 @@ function serpResults(res: SerpPage): YahooResult[] {
 }
 
 export async function fetchYahoo(query: string, page = 1): Promise<YahooResult[]> {
-  const res = await scraplingFetch({ url: yahooSearchUrl(query, page), mode: 'stealth', timeoutMs: 40_000, waitMs: 500 });
+  const url = yahooSearchUrl(query, page);
+  let res: SerpPage;
+  try {
+    res = await scraplingFetch({ url, mode: 'stealth', timeoutMs: 40_000, waitMs: 500 });
+  } catch (err) {
+    // The sidecar failed, not Yahoo: the other browser reads the same page. Without it,
+    // one Scrapling outage was every search failing (2.5 h on 2026-12-24).
+    log(`yahoo: scrapling failed, falling back to camoufox: ${(err as Error).message}`);
+    try {
+      res = await camoufoxRender({ url, timeoutMs: 40_000, waitMs: 500 });
+    } catch (err2) {
+      throw new YahooError(`yahoo: scrapling: ${(err as Error).message}; camoufox: ${(err2 as Error).message}`);
+    }
+  }
   return serpResults(res);
 }
 

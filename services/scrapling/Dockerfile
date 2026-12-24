@@ -3,7 +3,7 @@ FROM python:3.13-slim
 # Camoufox + Patchright (the stealth Firefox build Scrapling uses) needs
 # the standard Playwright system deps. Install once at build time.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    wget gnupg curl ca-certificates \
+    wget gnupg curl ca-certificates tini \
     libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdbus-1-3 \
     libdrm2 libgbm1 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
     libxrandr2 libgtk-3-0 libpangocairo-1.0-0 libpango-1.0-0 libcairo2 \
@@ -43,7 +43,7 @@ RUN python -m venv /opt/agent-venv \
 ENV AGENT_PYTHON=/opt/agent-venv/bin/python \
     AGENT_PROFILE_DIR=/tmp/web-agent-profile
 
-COPY app.py egress.py pool.py agent.py agent_runner.py ./
+COPY app.py egress.py pool.py procs.py agent.py agent_runner.py ./
 
 # WORKERS=1. Each worker lazily builds up to one browser PER MODE (fast /
 # stealth / solve), so the worst case is WORKERS * 3 live Chromium instances.
@@ -73,4 +73,7 @@ EXPOSE 8000
 # (so an IPv6-only bind returns 502), and Railway's private DNS for
 # *.railway.internal returns both A and AAAA records so sibling services
 # can still reach us over the private network.
+# tini is PID 1: a crashed Chromium's children are handed to PID 1, and uvicorn never
+# collects them, so they would count against the process limit until the next deploy.
+ENTRYPOINT ["tini", "--"]
 CMD ["sh", "-c", ": \"${PORT:?PORT must be set — this image has no default, so a missing Railway variable fails here instead of silently handing callers a portless URL}\" && exec uvicorn app:app --host 0.0.0.0 --port ${PORT} --workers ${WORKERS}"]

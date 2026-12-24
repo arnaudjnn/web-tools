@@ -220,6 +220,19 @@ MIN_ESCALATION_MS = 10_000
 # Three rounds are enough to know.
 MAX_ESCALATION_MS = 30_000
 
+# A site whose challenge was just not solved is not tried again for this long: its pages
+# get their first answer at once. Measured 2026-12-24: 19 of 24 escalations failed, ten
+# of them on one site, each holding the only solve slot for 30 s.
+UNSOLVED_S = 1800
+_unsolved: dict[str, float] = {}  # host -> when to try again (monotonic)
+
+
+def _worth_solving(host: str) -> bool:
+    if _unsolved.get(host, 0) > time.monotonic():
+        return False
+    _unsolved.pop(host, None)
+    return True
+
 
 def _host_matches(host: str, suffixes: tuple[str, ...]) -> bool:
     return any(host == s or host.endswith("." + s) for s in suffixes)
@@ -290,6 +303,16 @@ def _open_session(mode: Mode) -> AsyncStealthySession:
 _pools: dict[Mode, BrowserPool] = {
     m: BrowserPool(m.value, lambda m=m: _open_session(m), SLOTS[m.value], QUEUE_WAIT_S) for m in Mode
 }
+
+
+def _restart() -> None:
+    """No browser works in this container any more: end it, Railway starts a new one.
+    The answers in flight get 5 s to leave; the callers use the other replica meanwhile."""
+    log.error("no browser works here any more: exiting for a restart")
+    asyncio.get_running_loop().call_later(5, os._exit, 1)
+
+
+BrowserPool.on_broken = staticmethod(_restart)
 
 
 # A connection the network dropped, worth one more try when it failed at once. A
@@ -503,6 +526,7 @@ async def fetch(req: FetchRequest):
         and mode is not Mode.SOLVE
         and not _host_matches(host, NEVER_ESCALATE_HOSTS)
         and looks_like_challenge(data["status"], data["html"])
+        and _worth_solving(host)
     ):
         budget_ms = escalation_budget_ms(deadline, time.monotonic())
         if not budget_ms:
@@ -517,7 +541,12 @@ async def fetch(req: FetchRequest):
             # Cloudflare challenge found" here whenever the wall is some other
             # vendor's, which is common and not fatal.
             log.warning("escalation to solve failed url=%s: %s", req.url, getattr(e, "detail", e))
+            # Not when it was busy (never tried) or cut short by this request's deadline.
+            if getattr(e, "status_code", None) != 503 and budget_ms >= MAX_ESCALATION_MS:
+                _unsolved[host] = time.monotonic() + UNSOLVED_S
             return FetchResponse(**data, escalated=False)
+        if looks_like_challenge(solved["status"], solved["html"]):
+            _unsolved[host] = time.monotonic() + UNSOLVED_S
         return FetchResponse(**solved, escalated=True)
 
     return FetchResponse(**data, escalated=False)

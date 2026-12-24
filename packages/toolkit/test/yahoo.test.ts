@@ -1,8 +1,10 @@
 // Yahoo SERP parsing, against a page captured from the stealth browser
 // (2026-10-12, `site:linkedin.com/in "Eddie Bauer" ecommerce`).
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseYahooSerp, unwrapYahooLink, yahooSearchUrl } from '../src/yahoo.js';
+import { searchSearXNG } from '../src/searxng.js';
+import { fakeSidecars } from './sidecars.js';
 
 const html = readFileSync(new URL('./fixtures/yahoo-linkedin-serp.html', import.meta.url), 'utf8');
 
@@ -39,5 +41,28 @@ describe('yahoo links and paging', () => {
   it('pages with b = (page - 1) * 10 + 1', () => {
     expect(new URL(yahooSearchUrl('q')).searchParams.has('b')).toBe(false);
     expect(new URL(yahooSearchUrl('q', 3)).searchParams.get('b')).toBe('21');
+  });
+});
+
+describe('yahoo when a sidecar fails', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const ask = () => searchSearXNG('x', { engines: 'yahoo' });
+  const down = () => ({ status: 504, json: { detail: '[stealth] hard deadline exceeded' } });
+
+  it('reads the page with the other browser when Scrapling is down', async () => {
+    const calls = fakeSidecars({ scrapling: down, camoufox: (_p, b) => ({ json: { status: 200, url: b.url, html } }) });
+    expect((await ask()).length).toBeGreaterThan(0);
+    expect(calls.map((c) => `${c.host}${c.path}`)).toEqual(['scrapling/fetch', 'camoufox/render']);
+  });
+
+  it('names both causes when both are down', async () => {
+    fakeSidecars({ scrapling: down, camoufox: down });
+    await expect(ask()).rejects.toThrow(/scrapling: .*504.*camoufox: .*504/);
+  });
+
+  it("asks once when it is Yahoo that refuses: the answer is Yahoo's", async () => {
+    const calls = fakeSidecars({ scrapling: (_p, b) => ({ json: { status: 500, url: b.url, html: '' } }) });
+    await expect(ask()).rejects.toThrow('yahoo: HTTP 500');
+    expect(calls).toHaveLength(1);
   });
 });
