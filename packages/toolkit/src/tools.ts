@@ -295,7 +295,7 @@ export const tools: ToolDefinition[] = [
       'proxy exit: run steps (goto, click, fill, wait_url, eval…) and get one result per step. For ' +
       'logins whose steps are split by your own wait (an SMS code), then same-origin fetches via ' +
       'eval in the logged-in page. Sessions end on idle (30 min), eviction or redeploy: an ' +
-      '"error":"no_session" (with create:false) means log in again. close:true ends it.',
+      '"error":"no_session" (with create:false) or "session_lost" means log in again. close:true ends it.',
     parameters: WebSessionInput,
     annotations: {
       readOnlyHint: false,

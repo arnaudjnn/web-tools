@@ -38,12 +38,14 @@ import exits
 log = logging.getLogger("camoufox.session")
 
 IDLE_S = int(os.environ.get("SESSION_IDLE_S", "1800"))
-MAX_SESSIONS = int(os.environ.get("SESSION_MAX", "4"))
+MAX_SESSIONS = int(os.environ.get("SESSION_MAX", "8"))
 # A recorded session hands its webm back on close, base64 in the JSON: past this
 # size it answers video_error instead (a long session at 1152x800 is ~1 MB/min).
 VIDEO_MAX_BYTES = int(os.environ.get("SESSION_VIDEO_MAX_BYTES", str(40 * 1024 * 1024)))
 VIDEO_SIZE = {"width": 1152, "height": 800}
 _DEAD = re.compile(r"has been closed|Target closed|Browser closed|Connection closed|cannot switch to a different thread", re.I)
+# Of those, the ones where Playwright itself is gone: nothing of it can be closed any more.
+_DRIVER_GONE = re.compile(r"Connection closed|cannot switch to a different thread", re.I)
 
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="camoufox-session")
 # One browser per exit country (None = the pool default). A context's own proxy
@@ -101,37 +103,55 @@ def _read_video(page, vdir: str) -> dict:
         return {"mime": "video/webm", "bytes": size, "base64": base64.b64encode(f.read()).decode("ascii")}
 
 
-def _drop_browser() -> None:
-    for n in list(_sessions):
-        dead = _sessions.pop(n, None)
-        if dead and dead.get("video_dir"):
-            shutil.rmtree(dead["video_dir"], ignore_errors=True)
-    for country in list(_browsers):
-        _drop_country_browser(country)
-    global _playwright
-    pw, _playwright = _playwright, None
-    if pw is not None:
+def _start_over() -> None:
+    """A new thread, with nothing open. The old thread closes what it held, and nobody
+    waits for it: closing through a dead driver never returns (seen 2026-12-24), and a
+    second Playwright cannot start on a thread that had one."""
+    global _executor, _playwright, _browsers, _sessions
+    old, held = _executor, (_sessions, _browsers, _playwright)
+    _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="camoufox-session")
+    _sessions, _browsers, _playwright = {}, {}, None
+    old.submit(_dispose, *held)
+    old.shutdown(wait=False)
+
+
+def _dispose(sessions: dict, browsers: dict, playwright) -> None:
+    for s in sessions.values():
+        if s.get("video_dir"):
+            shutil.rmtree(s["video_dir"], ignore_errors=True)
+    for close in [b.close for b in browsers.values()] + ([playwright.stop] if playwright else []):
         try:
-            pw.stop()
+            close()
         except Exception:
             pass
 
 
-def _reset_executor() -> None:
-    """A fresh thread for the next Playwright: one was stopped on the old thread."""
-    global _executor
-    old = _executor
-    _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="camoufox-session")
-    old.shutdown(wait=False)
+def _alive(country) -> bool:
+    """Whether this country's browser still answers its driver. Read after a failed call:
+    the flag moves on an event, which Playwright delivers while a call is running."""
+    try:
+        return bool(_browsers[country].is_connected())
+    except Exception:
+        return False
 
 
 def _drop_country_browser(country) -> None:
+    """Close one browser, and forget the sessions that lived in it. The others stay."""
+    for n in [n for n, s in _sessions.items() if s.get("country") == country]:
+        _close_session(n)
     browser = _browsers.pop(country, None)
     if browser is not None:
         try:
             browser.close()
         except Exception:
             pass
+
+
+def _browser_died(country, name: str, error: Exception) -> None:
+    lived = [n for n, s in _sessions.items() if s.get("country") == country and n != name]
+    log.warning("the session browser (%s) died under %s, with sessions %s: %s", country or "default exit", name,
+                lived, " ".join(str(error).split())[-700:])
+    _drop_country_browser(country)
 
 
 def _reap(now: float) -> None:
@@ -161,7 +181,10 @@ def _ensure_browser(proxy, country=None):
             log.info("no %s session left: closing that browser", other)
             _drop_country_browser(other)
     if country in _browsers:
-        return _browsers[country]
+        if _alive(country):
+            return _browsers[country]
+        log.warning("the session browser (%s) had died: replacing it", country or "default exit")
+        _drop_country_browser(country)
     if proxy is None:
         raise RuntimeError("PROXY_URL must be set as http://user:pass@host:port")
     global _playwright
@@ -310,6 +333,17 @@ def _run_step(page, step: dict) -> Any:
     raise ValueError(f"unknown action {a!r}")
 
 
+def _on_thread(executor, *args) -> dict:
+    if executor is not _executor:  # queued on a thread that was replaced meanwhile
+        raise RuntimeError("cannot switch to a different thread")
+    return _do_session(*args)
+
+
+def _open_page(browser, options: dict):
+    ctx = browser.new_context(**options)
+    return ctx, ctx.new_page()
+
+
 def _do_session(req: dict, proxy_url, new_token, session_id) -> dict:
     now = time.monotonic()
     _reap(now)
@@ -360,14 +394,24 @@ def _do_session(req: dict, proxy_url, new_token, session_id) -> dict:
             log.info("session cap %d reached — evicting %s", MAX_SESSIONS, oldest)
             _close_session(oldest)
         video_dir = tempfile.mkdtemp(prefix=f"session-{name}-") if req.get("record") else None
-        ctx = browser.new_context(
+        options = dict(
             proxy=ctx_proxy,
             viewport={"width": 1440, "height": 1000},
             ignore_https_errors=bool(req.get("ignore_https_errors")),
             **exits.context_options(country),
             **({"record_video_dir": video_dir, "record_video_size": VIDEO_SIZE} if video_dir else {}),
         )
-        page = ctx.new_page()
+        try:
+            ctx, page = _open_page(browser, options)
+        except Exception as e:
+            if video_dir:
+                shutil.rmtree(video_dir, ignore_errors=True)
+            # A browser that died while idle says so only now. No step ran, so opening
+            # again on a new one is safe, and the caller never sees it.
+            if not _DEAD.search(str(e)) or _DRIVER_GONE.search(str(e)) or _alive(country) or req.get("again"):
+                raise
+            _browser_died(country, name, e)
+            return _do_session({**req, "again": True}, proxy_url, new_token, session_id)
         s = {"ctx": ctx, "page": page, "exit": exit_token, "via": via, "country": country, "created_at": now, "last_used": now,
              "video_dir": video_dir}
         _sessions[name] = s
@@ -383,7 +427,21 @@ def _do_session(req: dict, proxy_url, new_token, session_id) -> dict:
         except Exception as e:  # a step failed; the session itself is kept
             msg = str(e).split("\n")[0][:300]
             if _DEAD.search(str(e)):
-                raise
+                # The page is gone: a site can close its own window, or crash. That costs
+                # this session; the others only when their browser went with it.
+                if _DRIVER_GONE.search(str(e)):
+                    log.warning("session driver died under %s, with sessions %s: %s", name, list(_sessions), msg)
+                    _start_over()
+                elif _alive(s.get("country")):
+                    _close_session(name)
+                else:
+                    _browser_died(s.get("country"), name, e)
+                    # Opening the first page is all this session did: do it again.
+                    if created and i == 0 and step["action"] == "goto" and not req.get("again"):
+                        return _do_session({**req, "again": True}, proxy_url, new_token, session_id)
+                results.append({"action": step.get("action"), "ok": False, "error": msg})
+                return {"session": name, "error": f"session_lost: step {i} ({step.get('action')}): {msg}",
+                        "results": results, "url": None, "created": created}
             results.append({"action": step.get("action"), "ok": False, "error": msg})
             if not step.get("optional"):
                 error = f"step {i} ({step.get('action')}) failed: {msg}"
@@ -444,21 +502,26 @@ def register(app, *, proxy_url, new_token, session_id):
         loop = asyncio.get_running_loop()
         body = req.model_dump()
         body["steps"] = [{k: v for k, v in st.items() if v is not None} for st in body["steps"]]
-        try:
-            return await loop.run_in_executor(
-                _executor, _do_session, body, proxy_url, new_token, session_id)
-        except Exception as e:
-            if _DEAD.search(str(e)):
-                log.warning("session browser died (%s) — dropping it and every session", str(e)[:120])
-                await loop.run_in_executor(_executor, _drop_browser)
-                _reset_executor()
-                raise HTTPException(status_code=502, detail=f"session browser died; sessions lost: {str(e)[:200]}")
-            log.exception("session %s failed", req.session)
-            raise HTTPException(status_code=502, detail=str(e)[:300])
+        for last in (False, True):
+            executor = _executor
+            try:
+                return await loop.run_in_executor(executor, _on_thread, executor, body, proxy_url, new_token, session_id)
+            except Exception as e:
+                # Playwright itself is gone, and every browser with it. A step that dies is
+                # an answer (session_lost), so this was an opening: nothing ran, try again.
+                if _DEAD.search(str(e)):
+                    log.warning("session driver died (%s) — dropping every session", str(e)[:120])
+                    if executor is _executor:  # else another request already started over
+                        _start_over()
+                    if not last:
+                        continue
+                else:
+                    log.exception("session %s failed", req.session)
+                raise HTTPException(status_code=502, detail=str(e)[:300])
 
     @app.get("/sessions")
     async def sessions():
         now = time.monotonic()
         return {"max": MAX_SESSIONS, "idle_s": IDLE_S, "exits": sorted(exits.names(proxy_url)),
                 "sessions": [{"session": n, "via": s.get("via", exits.DEFAULT), "age_s": round(now - s["created_at"]), "idle_s": round(now - s["last_used"])}
-                             for n, s in _sessions.items()]}
+                             for n, s in list(_sessions.items())]}

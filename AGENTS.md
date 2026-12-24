@@ -96,6 +96,7 @@ lives here is the map, the benchmark that shaped the architecture, and the traps
   `SEARCH_EXITS`, in order, each in 3 warm Camoufox sessions, one search per session at a
   time (10/10 in ~1 s on a flat-fee Italian exit, 2026-12-23; 100 firms cost ~0.4 GB on a
   per-GB one). `default` in that list is plain `yahoo`, on Scrapling's stealth exit.
+  Plain `yahoo` falls back to Camoufox `/render` when Scrapling fails (not when Yahoo refuses).
 - `delay` is explicit-only (no hidden 2 s default), 0–60 s. `WebFetchInput.f` is
   `raw|fit` only; `css_selector` implies `fit`. Fetch-shaped `timeout_ms` max is
   90000 = Scrapling `MAX_FETCH_MS` (a vitest asserts they match); above it is a
@@ -145,6 +146,16 @@ Endpoints: `/fetch` (with `wait_ms`), `/markdown` (`raw|fit`), `/raw`,
   within 10 s.
 - A page error keeps the browser (others are using it). It is retired when it died, when
   a run ignores its cancellation, after 3 overruns in a row or after 500 runs.
+- **A launch is bounded (45 s) and a closed browser leaves nothing running** (`procs.py`,
+  tini as PID 1). Outage of 2026-12-24, 11:28-14:16 UTC: a browser retired for overruns
+  was never closed (its last run was already over, and only a run's end closed it), 145
+  threads each. The container ran out (`Target crashed`, then `Resource temporarily
+  unavailable`), one launch hung, and it held the lock every pool needs: 100% of `/fetch` answered 504 on both replicas
+  until a manual restart. Five browsers in a row that never served a page now end the
+  process (`on_broken`), so Railway restarts it; a site that crashes its own page
+  (`Page.goto: Page crashed`) never counts.
+- **A site whose challenge was just not solved is left alone for 30 min** (`_unsolved`):
+  19 of 24 escalations failed that day, ten on one site, 30 s each on the only solve slot.
 - `/static` does not verify certificates, like the browser sessions
   (`ignore_https_errors`): small sites with an expired one used to cost a render.
 - `timeout_ms` above `MAX_FETCH_MS` (90000) is a 422 on every endpoint, not a
@@ -252,11 +263,21 @@ The Italian-residential browser: `/render`, `/eval`, `/screenshot`, `/spa-fetch`
   serial across its sessions.
 - **Replica affinity**: Tools sends every call for a session name to the same
   replica (`pickReplicaFor`, a hash over the sorted IPv4s). A replica-set change,
-  a redeploy, `SESSION_IDLE_S` (code default 1800; 21600 on Railway since 2026-12-08 so the BDP login outlives a decisions-loop cycle) or the `SESSION_MAX` (4) eviction ends a
+  a redeploy, `SESSION_IDLE_S` (code default 1800; 21600 on Railway since 2026-12-08 so the BDP login outlives a decisions-loop cycle) or the `SESSION_MAX` (8) eviction ends a
   session; with `create:false` the caller gets `error:"no_session"` and logs in
   again. `GET /sessions` on the sidecar lists them.
-- A failed step is data (`results[i].ok=false`, `error`), the session is kept;
-  only a dead browser drops every session (502).
+- A failed step is data (`results[i].ok=false`, `error`), the session is kept.
+- **A dead browser costs only its own sessions.** The session browser dies now and then
+  (`Target page, context or browser has been closed`, cause unknown; the log line
+  `the session browser (…) died under …` carries what Playwright knows). Until
+  2026-12-24 that dropped every session of the replica, a BDP login included, and a page
+  that merely closed its own window did too. Now: a page's death ends its session, a
+  browser's death the sessions of that browser, both answered as `error:"session_lost…"`
+  (log in again, as for `no_session`). When it dies while a session is being opened or on
+  its first `goto`, nothing was done yet: it is opened again once, unseen by the caller.
+  Any later step is never replayed.
+- `SESSION_MAX` is 8 per replica (4 before): past it the least recently used session is
+  evicted, which is exactly what an idle login is. Close test sessions, open few.
 - **Frames and recording** (2026-12-21, for Siena's CX audit agent): a step's
   `frame` (regex on frame URL/name) or `frame_selector` resolves to a Playwright
   `Frame`, so the same helpers drive cross-origin chat widgets; `press` and
