@@ -7,7 +7,7 @@ on:
     paths: ['services/camoufox/**', 'packages/**', '.github/workflows/forms.yml']
 jobs:
   camoufox-image:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -24,7 +24,7 @@ jobs:
           done
           exit 1
   forms:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
