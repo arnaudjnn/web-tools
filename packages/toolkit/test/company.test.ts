@@ -57,6 +57,14 @@ describe('tradingName', () => {
     expect(tradingName('VENALIA IMMOBILI S.R.L.')).toBe('VENALIA IMMOBILI');
     expect(tradingName('IRONCASA 1 SRL')).toBe('IRONCASA 1');
   });
+  it("a professional's practice keeps the person's name", () => {
+    expect(tradingName('STUDIO LEGALE DI MARIO ROSSI')).toBe('STUDIO LEGALE DI MARIO ROSSI');
+    expect(tradingName('STUDIO DI ARCHITETTURA ROSSI')).toBe('STUDIO DI ARCHITETTURA ROSSI');
+    expect(tradingName('geometra Di Stefano Mario')).toBe('geometra Di Stefano Mario');
+    expect(tradingName('avvocato MARIO DI STEFANO')).toBe('avvocato MARIO DI STEFANO');
+    expect(tradingName('STUDIO TECNICO DI ROSSI MARIO S.A.S.')).toBe('STUDIO TECNICO DI ROSSI MARIO');
+    expect(tradingName('STUDIO CASA DI ROSSI MARIO')).toBe('STUDIO CASA');
+  });
   it('a name that is only a legal form stays as given', () => {
     expect(tradingName('S.R.L.')).toBe('S.R.L.');
   });

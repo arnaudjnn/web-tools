@@ -97,12 +97,17 @@ const LEGAL = [
   /\s(?:&|e)\s*c(?:o)?\.?(?=\s|$)/gi,
 ]
 
+/** Italian words that say a name is a regulated professional's or their practice's. */
+const PRACTICE = /\b(studio\s+(?:legale|notarile|tecnico|associato|commerciale|tributario|professionale|di\s+(?:architettura|ingegneria|progettazione|consulenza))|avv(?:\.|ocat[oaie]|ocatessa)|nota(?:io|ia|i)|geom(?:\.|etr[aei])|arch(?:\.|itett[oaie])|ing(?:\.|egner[ei])|commercialist[aie])(?=\s|$|[,.;)-])/i;
+
 /** The name a business trades under: "AGENZIA IL TIMONE S.N.C. DI MAURO CORDANO & C." → "AGENZIA IL TIMONE". */
 export function tradingName(name: string): string {
   let s = ` ${name.replace(/[’`]/g, "'")} `;
   for (const re of LEGAL) s = s.replace(re, ' ');
-  // "<trading name> DI <owner>": the owner is a person, not what the site is called.
-  const di = s.search(/\S\s+di\s+\S/i);
+  // "<trading name> DI <owner>": the owner is a person, not what the site is called. A
+  // professional's practice IS called after the person: "STUDIO LEGALE DI MARIO ROSSI",
+  // "STUDIO DI ARCHITETTURA ROSSI", "geometra Mario Di Stefano" keep every word.
+  const di = PRACTICE.test(s) ? -1 : s.search(/\S\s+di\s+\S/i);
   if (di >= 0) s = s.slice(0, di + 1);
   return s.replace(/\s+/g, ' ').replace(/^[\s,.;:-]+|[\s,.;:&-]+$/g, '').trim() || name.trim();
 }
@@ -143,6 +148,9 @@ export const SHARED_SITES = new Set([
   'bakeca.it', 'kijiji.it', 'getrix.it', 'gestionaleimmobiliare.it', 'tecnocasa.it', 'tecnorete.it', 'remax.it', 'gabetti.it',
   'engelvoelkers.com', 'coldwellbanker.it', 'toscano.it', 'frimm.com', 'fondocasa.it', 'solocase.it', 'professionecasa.it',
   'grimaldi.net', 'tempocasa.it', 'fiaip.it', 'fimaa.it',
+  // the professions' councils and directories
+  'consiglionazionaleforense.it', 'notariato.it', 'commercialisti.it', 'cng.it', 'awn.it', 'prontopro.it', 'instapro.it', 'houzz.it',
+  'archiportale.com', 'archilovers.com', 'archello.com', 'divisare.com', 'avvocato360.it',
   // company directories and registries
   'ufficiocamerale.it', 'reportaziende.it', 'informazione-aziende.it', 'paginegialle.it', 'paginebianche.it', 'registroaziende.it',
   'registroimprese.it', 'fatturatoitalia.it', 'atoka.io', 'companyreports.it', 'opencorporates.com', 'cerved.com', 'infocamere.it',
