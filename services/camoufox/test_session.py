@@ -1,6 +1,9 @@
 """/session wiring without a browser: the models resolve as a JSON body (they
 once sat inside register() under `from __future__ import annotations` and
 FastAPI read the request as a query param: 422 on every call)."""
+import socket
+
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -40,10 +43,44 @@ def test_nord_relay_adds_its_own_auth_and_drops_the_clients():
     assert out.count(b"Proxy-Authorization") == 1 and out.endswith(b"Proxy-Authorization: Basic dTpw\r\n\r\n")
 
 
-def test_nord_host_is_sticky_per_exit_token():
+def _nord_hosts(monkeypatch, statuses):
+    import time
     import nord_relay
-    nord_relay._hosts = (__import__("time").monotonic(), ["it1.nordvpn.com", "it2.nordvpn.com", "it3.nordvpn.com"])
-    assert nord_relay.pick_host("abc") == nord_relay.pick_host("abc")
+    monkeypatch.setattr(nord_relay, "_hosts", (time.monotonic(), list(statuses)))
+    monkeypatch.setattr(nord_relay, "_status", statuses.get)
+    return nord_relay
+
+
+def test_nord_host_is_sticky_per_exit_token(monkeypatch):
+    nord = _nord_hosts(monkeypatch, {"it1.nordvpn.com": 200, "it2.nordvpn.com": 200, "it3.nordvpn.com": 200})
+    assert nord.pick_host("abc") == nord.pick_host("abc")
+    assert {nord.pick_host(t) for t in "abc"} == {"it1.nordvpn.com", "it2.nordvpn.com", "it3.nordvpn.com"}
+
+
+def test_nord_host_that_refuses_the_login_is_skipped(monkeypatch):
+    nord = _nord_hosts(monkeypatch, {"it1.nordvpn.com": 407, "it2.nordvpn.com": 0, "it3.nordvpn.com": 200})
+    assert {nord.pick_host(t) for t in "abc"} == {"it3.nordvpn.com"}
+
+
+def test_nord_error_names_every_refusal(monkeypatch):
+    nord = _nord_hosts(monkeypatch, {"it1.nordvpn.com": 407, "it2.nordvpn.com": 0})
+    with pytest.raises(RuntimeError, match="it1=407.*it2=no answer|it2=no answer.*it1=407"):
+        nord.pick_host("abc")
+
+
+def test_nord_status_reads_the_proxys_answer(monkeypatch):
+    import nord_relay
+    from test_proxy_relay import _fake_upstream
+    monkeypatch.setenv("NORD_SOCKS_USER", "u")
+    monkeypatch.setenv("NORD_SOCKS_PASS", "p")
+    port = _fake_upstream()
+    monkeypatch.setattr(nord_relay, "_connect_tls", lambda h: lambda: socket.create_connection(("127.0.0.1", port), timeout=5))
+    assert nord_relay._status("it1.nordvpn.com") == 200
+
+    def refused():
+        raise ConnectionRefusedError
+    monkeypatch.setattr(nord_relay, "_connect_tls", lambda h: refused)
+    assert nord_relay._status("it1.nordvpn.com") == 0
 
 
 class _Frame:

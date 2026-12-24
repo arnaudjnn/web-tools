@@ -40,6 +40,7 @@ NORD_PORT = 89
 _HOSTS_URL = ("https://api.nordvpn.com/v1/servers/recommendations"
               "?filters[country_id]=106&filters[servers_technologies][identifier]=proxy_ssl&limit=10")
 _HOSTS_TTL_S = 3600
+PROBE_TIMEOUT_S = 5
 
 _hosts: tuple[float, list[str]] = (0.0, [])
 
@@ -63,10 +64,33 @@ def italian_hosts() -> list[str]:
     return hosts
 
 
+def _status(host: str) -> int:
+    """What this host answers to one CONNECT with our credentials (0: no answer)."""
+    try:
+        with _connect_tls(host)() as s:
+            s.settimeout(PROBE_TIMEOUT_S)
+            s.sendall(with_auth(b"CONNECT api.nordvpn.com:443 HTTP/1.1\r\nHost: api.nordvpn.com:443\r\n\r\n", _auth()))
+            return int(s.recv(1024).split(b" ", 2)[1])
+    except (OSError, IndexError, ValueError):
+        return 0
+
+
 def pick_host(token: str) -> str:
-    """Sticky: the same exit token reaches the same NordVPN host (same IP)."""
+    """The first host, from the one this exit token maps to, that takes our credentials.
+
+    Many of the listed hosts answer 407 to a valid login, and which ones changes within
+    minutes (2026-12-24: 7 of 8, the same pair accepted by the eighth). A session asks
+    once, when it opens, and keeps that host.
+    """
     hosts = italian_hosts()
-    return hosts[sum(token.encode()) % len(hosts)]
+    first = sum(token.encode()) % len(hosts)
+    refused = []
+    for host in hosts[first:] + hosts[:first]:
+        status = _status(host)
+        if status == 200:
+            return host
+        refused.append(f"{host.split('.')[0]}={status or 'no answer'}")
+    raise RuntimeError(f"NordVPN: no Italian host took our credentials ({', '.join(refused)})")
 
 
 # Shared with every relay (proxy_relay.py); kept under these names for callers and tests.
@@ -78,15 +102,18 @@ def _connect_tls(host: str):
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE  # NordVPN's proxy certificate does not name its host
-        raw = socket.create_connection((host, NORD_PORT), timeout=30)
+        raw = socket.create_connection((host, NORD_PORT), timeout=10)
         return ctx.wrap_socket(raw, server_hostname=host)
     return connect
 
 
-def relay_url(host: str) -> str:
-    """http://127.0.0.1:<port> forwarding to <host>:89, started once per host."""
+def _auth() -> str:
     user, pw = os.environ.get("NORD_SOCKS_USER"), os.environ.get("NORD_SOCKS_PASS")
     if not (user and pw):
         raise RuntimeError("NORD_SOCKS_USER / NORD_SOCKS_PASS are not set on this service")
-    auth_b64 = base64.b64encode(f"{user}:{pw}".encode()).decode()
-    return proxy_relay.start(f"nord:{host}", _connect_tls(host), auth_b64, label=f"nord {host}")
+    return base64.b64encode(f"{user}:{pw}".encode()).decode()
+
+
+def relay_url(host: str) -> str:
+    """http://127.0.0.1:<port> forwarding to <host>:89, started once per host."""
+    return proxy_relay.start(f"nord:{host}", _connect_tls(host), _auth(), label=f"nord {host}")
