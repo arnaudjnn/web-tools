@@ -191,10 +191,12 @@ def default_spec():
 # times. Screens stay within the 1440x900 Xvfb display (a larger spoofed
 # window would be clipped by the real one). Explicit spec values always win.
 DIVERSE_OS = (("windows", 0.65), ("macos", 0.35))
-# Only sizes BrowserForge has seen can be drawn: 1366x768, 1280x800 and 1360x768 fail every
-# time ("No headers based on this input can be generated", 0 of 24 each, 2026-12-24). They
-# were 3 of the 5 here, so one form launch in five failed all three attempts.
-DIVERSE_SCREENS = ((1440, 900), (1280, 720))
+# One size on purpose: with the pinned fingerprint data, 1440x900 is the only one of those
+# tried that is drawn as asked on both systems. 1280x720, 1280x800 and 1360x768 fail every time
+# ("No headers based on this input can be generated"); 1366x768 silently draws another size, up
+# to 5120x1440. The data decides, so requirements.txt pins it and test_real_fingerprint.py
+# draws each size for real: run it before adding one.
+DIVERSE_SCREENS = ((1440, 900),)
 
 
 def diversify(spec, rng=None):

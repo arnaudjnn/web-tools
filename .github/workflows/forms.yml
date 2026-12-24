@@ -14,6 +14,9 @@ jobs:
       - run: docker build --build-arg GITHUB_TOKEN -t web-tools-camoufox services/camoufox
         env:
           GITHUB_TOKEN: ${{ github.token }}
+      - run: |
+          docker run --rm -v "$PWD/services/camoufox/test_real_fingerprint.py:/app/test_real_fingerprint.py:ro" \
+            web-tools-camoufox python -m unittest -v test_real_fingerprint
       # Test the actual Linux browser/image, not only a Chromium substitute.
       # Bounded, with one retry: a camoufox launch that never returns hung this
       # job past 40 minutes repeatedly (observed from 2026-09-29). A hang is a
